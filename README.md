@@ -72,7 +72,7 @@ export JAVA_HOME="/Applications/PyCharm.app/Contents/jbr/Contents/Home"
 
 Для GoLand замените `PyCharm.app` на `GoLand.app`. Архив появится в `build/distributions/`. Проверка `verifyPlugin` запускает IntelliJ Plugin Verifier для выбранной IDE.
 
-1. Обновите `version` в `build.gradle.kts`. Для локальной проверки укажите соответствующий тег, например `./gradlew -PreleaseTag=v0.3.1 test verifyPluginStructure buildUpdateRepository`. Каталог `updatePlugins.xml` появится рядом с ZIP.
+1. Обновите `version` в `build.gradle.kts`. Для локальной проверки укажите соответствующий тег, например `./gradlew -PreleaseTag=v0.3.2 test verifyPluginStructure buildUpdateRepository`. Каталог `updatePlugins.xml` появится рядом с ZIP.
 2. Отправьте проверенный коммит в `main`, затем создайте и отправьте тег `vX.Y.Z` на этом коммите. [GitHub Actions](https://github.com/Pishek/opencode-monitor/actions/workflows/release.yml) запускает тесты, проверяет структуру плагина и соответствие тега версии, затем публикует ZIP и каталог в одном релизе.
 3. Проверьте адрес из шага установки: он должен отдавать XML с новой версией и ссылкой на ZIP именно этого релиза. В IDE с предыдущей версией вызовите **Check for Updates**.
 

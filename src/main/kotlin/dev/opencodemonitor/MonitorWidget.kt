@@ -19,13 +19,18 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import java.awt.Dimension
 import java.awt.Point
+import java.awt.Rectangle
 import java.io.File
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import javax.swing.Timer
 
 private const val ID = "OpenCodeMonitor"
+
+internal fun popupBounds(anchor: Point, buttonWidth: Int, size: Dimension): Rectangle =
+    Rectangle(anchor.x + buttonWidth - size.width, anchor.y - size.height - px(6), size.width, size.height)
 
 /** Provides one monitor for each local project status bar. */
 internal class MonitorWidgetFactory : StatusBarWidgetFactory {
@@ -135,15 +140,15 @@ private class MonitorWidget(private val project: Project, private val scope: Cor
         panel = content
         popup = window
         button.open = true
-        val size = content.preferredSize
-        window.show(RelativePoint(button, Point(button.width - size.width, -size.height - px(6))))
+        val bounds = popupBounds(Point(), button.width, content.preferredSize)
+        window.show(RelativePoint(button, bounds.location))
     }
 
     private fun resizePopup() {
         val window = popup?.takeIf { it.isVisible && button.isShowing } ?: return
-        val anchor = button.locationOnScreen
-        window.pack(true, true)
-        window.setLocation(Point(anchor.x + button.width - window.size.width, anchor.y - window.size.height - px(6)))
+        val size = panel?.preferredSize ?: return
+        // JBPopup.pack limits growth to the space below the old top edge. This popup grows upward.
+        window.setBounds(popupBounds(button.locationOnScreen, button.width, size))
         window.moveToFitScreen()
     }
 

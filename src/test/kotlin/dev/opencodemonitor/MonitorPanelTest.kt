@@ -1,21 +1,107 @@
 package dev.opencodemonitor
 
+import com.intellij.util.ui.JBUI.CurrentTheme.StatusBar
 import java.awt.Component
 import java.awt.Container
+import java.awt.Point
 import java.nio.file.Path
 import java.time.LocalDate
 import java.time.ZoneId
 import javax.swing.JLabel
+import javax.swing.JScrollPane
 import javax.swing.SwingUtilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class MonitorPanelTest {
     private fun Component.descendants(): List<Component> =
         if (this is Container) listOf(this) + components.flatMap { it.descendants() } else listOf(this)
+
+    private fun MonitorPanel.layoutRows() {
+        size = preferredSize
+        descendants().filterIsInstance<Container>().forEach { it.doLayout() }
+    }
+
+    @Test
+    fun `status text follows the IDE widget theme while the popup keeps its heading`() {
+        SwingUtilities.invokeAndWait {
+            val button = MonitorButton {}
+            val status = button.descendants().filterIsInstance<JLabel>().single { it.text == "OpenCode" }
+            assertEquals(StatusBar.font(), status.font)
+            assertSame(StatusBar.Widget.FOREGROUND, status.foreground)
+            button.model.isRollover = true
+            assertSame(StatusBar.Widget.HOVER_FOREGROUND, status.foreground)
+            button.open = true
+            assertSame(StatusBar.Widget.PRESSED_FOREGROUND, status.foreground)
+            button.model.isRollover = false
+            button.open = false
+            assertSame(StatusBar.Widget.FOREGROUND, status.foreground)
+            val panel = MonitorPanel("project") {}
+            val heading = panel.descendants().filterIsInstance<JLabel>().single { it.text == "OpenCode" }
+            assertTrue(heading.font.isBold)
+        }
+    }
+
+    @Test
+    fun `repeated expansion grows above the same button without clipping a short list`() {
+        SwingUtilities.invokeAndWait {
+            val root = Session("1", null, "Greeting", "build", Path.of("/app"), 1000, 10000, State.IDLE)
+            val children = listOf("one", "two").map { root.copy(id = it, parentId = root.id, title = it) }
+            val panel = MonitorPanel("project") {}
+            panel.render(Snapshot.Ready(SessionPage(children + root, false).activity(emptyList())))
+            val anchor = Point(-360, 970)
+            val width = px(120)
+            fun bounds() = popupBounds(anchor, width, panel.preferredSize)
+            fun toggle() = panel.descendants().filterIsInstance<FlatButton>().single().doClick(0)
+            val compact = bounds()
+            repeat(3) {
+                toggle()
+                panel.layoutRows()
+                val expanded = bounds()
+                assertEquals(anchor.x + width, expanded.x + expanded.width)
+                assertEquals(anchor.y - px(6), expanded.y + expanded.height)
+                assertTrue(expanded.y < compact.y)
+                assertEquals(panel.preferredSize, expanded.size)
+                assertFalse(panel.descendants().filterIsInstance<JScrollPane>().single().verticalScrollBar.isVisible)
+                toggle()
+                assertEquals(compact, bounds())
+            }
+        }
+    }
+
+    @Test
+    fun `expansion at the scroll limit reveals the session and both subagents`() {
+        lateinit var panel: MonitorPanel
+        lateinit var scroll: JScrollPane
+        SwingUtilities.invokeAndWait {
+            val root = Session("past", null, "Greeting", "build", Path.of("/app"), 1000, 10000, State.IDLE)
+            val children = listOf("one", "two").map { root.copy(id = it, parentId = root.id, title = it) }
+            val active = (1..8).map { root.copy(id = "live$it", title = "Live $it", ended = null) }
+            panel = MonitorPanel("project") {}
+            panel.render(Snapshot.Ready(SessionPage(active + root + children, false).activity(emptyList())))
+            panel.layoutRows()
+            scroll = panel.descendants().filterIsInstance<JScrollPane>().single()
+            assertTrue(scroll.verticalScrollBar.isVisible)
+        }
+        SwingUtilities.invokeAndWait {
+            scroll.verticalScrollBar.value = scroll.verticalScrollBar.maximum
+            panel.descendants().filterIsInstance<FlatButton>().last().doClick(0)
+            panel.layoutRows()
+        }
+        SwingUtilities.invokeAndWait {
+            val viewport = scroll.viewport
+            val labels = panel.descendants().filterIsInstance<JLabel>()
+            for (name in listOf("Greeting", "one", "two")) {
+                val label = labels.single { it.text == name }
+                val bounds = SwingUtilities.convertRectangle(label.parent, label.bounds, viewport.view)
+                assertTrue(viewport.viewRect.contains(bounds), "$name at $bounds outside ${viewport.viewRect}")
+            }
+        }
+    }
 
     @Test
     fun `history follows live sessions and leaves the status bar counts clear when idle`() {
@@ -119,8 +205,7 @@ class MonitorPanelTest {
             assertTrue(button.accessibleContext.accessibleName.contains("1"))
             assertTrue(button.preferredSize.width > 100)
             panel.render(snapshot)
-            panel.size = panel.preferredSize
-            panel.descendants().filterIsInstance<Container>().forEach { it.doLayout() }
+            panel.layoutRows()
             val timers = panel.descendants().filterIsInstance<JLabel>().filter { it.text.matches(Regex("\\d+:\\d+")) }
             assertEquals(2, timers.size)
             val branch = panel.descendants().filterIsInstance<JLabel>().single { it.text == checkout.branch }

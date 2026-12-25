@@ -1,7 +1,9 @@
 package dev.opencodemonitor
 
+import com.intellij.util.ui.JBUI.CurrentTheme.StatusBar
 import java.awt.BorderLayout
 import java.awt.Color
+import java.awt.Component
 import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.Font
@@ -89,9 +91,20 @@ internal class MonitorButton(onClick: () -> Unit) : FlatButton() {
         add(status, BorderLayout.WEST)
         add(counts, BorderLayout.CENTER)
         add(arrow, BorderLayout.EAST)
+        model.addChangeListener { updateStatusStyle() }
         addActionListener { onClick() }
         open = false
         render(Snapshot.Loading)
+    }
+
+    private fun updateStatusStyle() {
+        status.font = StatusBar.font()
+        counts.font = status.font
+        status.foreground = when {
+            model.isPressed || open -> StatusBar.Widget.PRESSED_FOREGROUND
+            model.isRollover -> StatusBar.Widget.HOVER_FOREGROUND
+            else -> StatusBar.Widget.FOREGROUND
+        }
     }
 
     fun render(snapshot: Snapshot) {
@@ -104,7 +117,7 @@ internal class MonitorButton(onClick: () -> Unit) : FlatButton() {
             else -> state.symbol
         }
         status.icon = symbol.icon(14)
-        status.font = status.font.deriveFont(Font.BOLD)
+        updateStatusStyle()
         counts.foreground = symbol.tint
         counts.text = when {
             snapshot is Snapshot.Unavailable -> "·  ${labels.offline}"
@@ -164,8 +177,9 @@ internal class MonitorPanel(projectName: String, private val resize: () -> Unit)
         getComponent(0).preferredSize.height + minOf(rows.preferredSize.height, px(400)),
     )
 
-    fun render(snapshot: Snapshot) {
+    fun render(snapshot: Snapshot, revealId: String? = null) {
         val position = scroll.verticalScrollBar.value
+        var reveal: Pair<Component, Component>? = null
         rows.removeAll()
         timers.clear()
         rows.line()
@@ -181,7 +195,11 @@ internal class MonitorPanel(projectName: String, private val resize: () -> Unit)
                 activity.roots.forEachIndexed { index, root ->
                     if (index != 0) rows.line()
                     if (index == activity.activeRoots) message(labels.history)
+                    val first = rows.componentCount
                     session(root, snapshot)
+                    if (root.session.id == revealId) {
+                        reveal = rows.getComponent(first) to rows.getComponent(rows.componentCount - 1)
+                    }
                 }
                 if (activity.limited) message(labels.incomplete)
             }
@@ -196,7 +214,14 @@ internal class MonitorPanel(projectName: String, private val resize: () -> Unit)
         rows.revalidate()
         rows.repaint()
         resize()
-        SwingUtilities.invokeLater { scroll.verticalScrollBar.value = position }
+        SwingUtilities.invokeLater {
+            scroll.verticalScrollBar.value = position
+            reveal?.let { (first, last) ->
+                val area = first.bounds.union(last.bounds)
+                area.height = minOf(area.height, scroll.viewport.extentSize.height)
+                rows.scrollRectToVisible(area)
+            }
+        }
     }
 
     fun updateTimers(now: Long = System.currentTimeMillis()) {
@@ -232,7 +257,7 @@ internal class MonitorPanel(projectName: String, private val resize: () -> Unit)
             row.addActionListener {
                 val toggled = if (root.active) collapsedActive else expandedHistory
                 if (id in toggled) toggled.remove(id) else toggled.add(id)
-                render(snapshot)
+                render(snapshot, revealId = if (expanded) null else id)
             }
         }
         rows.add(row)
