@@ -12,6 +12,7 @@ internal class Labels(private val russian: Boolean = Locale.getDefault().languag
     val loading = if (russian) "Подключение к OpenCode…" else "Connecting to OpenCode…"
     val empty = if (russian) "Нет запусков для отображения" else "No runs to show"
     val history = if (russian) "Завершённые сессии" else "Completed sessions"
+    val openChat = if (russian) "Открыть чат в Air" else "Open chat in Air"
     val offline = if (russian) "Нет данных" else "Unavailable"
     val incomplete = if (russian) "Выборка: $SESSION_LIMIT последних сессий" else "Showing the $SESSION_LIMIT most recent sessions"
     val orphan = if (russian) "Родитель вне выборки" else "Parent outside snapshot"

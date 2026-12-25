@@ -10,6 +10,8 @@ import java.awt.Font
 import java.awt.Graphics
 import java.awt.Insets
 import java.awt.Rectangle
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
 import javax.swing.BorderFactory
 import javax.swing.BoxLayout
 import javax.swing.JButton
@@ -51,6 +53,11 @@ private fun JPanel.line() {
     })
 }
 
+private fun JComponent.paintHover(g: Graphics, color: Color = hover) {
+    g.color = color
+    g.fillRoundRect(0, 0, width, height, px(6), px(6))
+}
+
 internal open class FlatButton : JButton() {
     init {
         layout = BorderLayout(px(8), 0)
@@ -65,10 +72,7 @@ internal open class FlatButton : JButton() {
     override fun updateUI() = setUI(BasicButtonUI())
 
     override fun paintComponent(g: Graphics) {
-        if (model.isRollover || isSelected || hasFocus()) {
-            g.color = hover
-            g.fillRoundRect(0, 0, width, height, px(6), px(6))
-        }
+        if (model.isRollover || isSelected || hasFocus()) paintHover(g)
     }
 }
 
@@ -137,6 +141,31 @@ internal class MonitorButton(onClick: () -> Unit) : FlatButton() {
     }
 }
 
+internal class ChatButton(title: String, onClick: () -> Unit) : FlatButton() {
+    var rowHovered = false
+    private val normalArrow = Symbol.OPEN_CHAT.icon()
+    private val highlightedArrow = Symbol.OPEN_CHAT.icon(color = chatArrowHover)
+
+    init {
+        preferredSize = Dimension(px(22), px(16))
+        toolTipText = labels.openChat
+        getAccessibleContext().accessibleName = "${labels.openChat}: $title"
+        addActionListener { onClick() }
+    }
+
+    override fun paintComponent(g: Graphics) {
+        val arrow = when {
+            model.isRollover || hasFocus() -> {
+                paintHover(g, chatHover)
+                highlightedArrow
+            }
+            rowHovered -> normalArrow
+            else -> return
+        }
+        arrow.paintIcon(this, g, (width - arrow.iconWidth) / 2, (height - arrow.iconHeight) / 2)
+    }
+}
+
 private class Rows : JPanel(), Scrollable {
     init {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
@@ -149,7 +178,11 @@ private class Rows : JPanel(), Scrollable {
     override fun getScrollableBlockIncrement(rect: Rectangle, axis: Int, direction: Int) = rect.height
 }
 
-internal class MonitorPanel(projectName: String, private val resize: () -> Unit) : JPanel(BorderLayout()) {
+internal class MonitorPanel(
+    projectName: String,
+    private val openChat: (String) -> Unit,
+    private val resize: () -> Unit,
+) : JPanel(BorderLayout()) {
     private val rows = Rows()
     private val scroll = JScrollPane(rows).apply {
         border = null
@@ -158,6 +191,8 @@ internal class MonitorPanel(projectName: String, private val resize: () -> Unit)
     private val collapsedActive = mutableSetOf<String>()
     private val expandedHistory = mutableSetOf<String>()
     private val timers = mutableMapOf<JLabel, (Long) -> String>()
+    var chatIds: Set<String> = emptySet()
+        private set
 
     init {
         isFocusable = true
@@ -177,7 +212,8 @@ internal class MonitorPanel(projectName: String, private val resize: () -> Unit)
         getComponent(0).preferredSize.height + minOf(rows.preferredSize.height, px(400)),
     )
 
-    fun render(snapshot: Snapshot, revealId: String? = null) {
+    fun render(snapshot: Snapshot, revealId: String? = null, chatIds: Set<String> = this.chatIds) {
+        this.chatIds = chatIds
         val position = scroll.verticalScrollBar.value
         var reveal: Pair<Component, Component>? = null
         rows.removeAll()
@@ -240,19 +276,46 @@ internal class MonitorPanel(projectName: String, private val resize: () -> Unit)
         timers[this] = { now -> durationText(task.duration(now)) }
     }
 
+    private fun FlatButton.sessionTitle(task: Task, title: JLabel) =
+        sessionTitle(task, title) { model.isRollover = it }
+
+    private fun JComponent.sessionTitle(task: Task, title: JLabel, highlight: (Boolean) -> Unit): JComponent {
+        val id = task.session.id
+        val chat = if (id in chatIds) ChatButton(title.text) { openChat(id) } else null
+        val listener = object : MouseAdapter() {
+            override fun mouseEntered(e: MouseEvent) = update(true)
+            override fun mouseExited(e: MouseEvent) = update(false)
+
+            private fun update(hovered: Boolean) {
+                highlight(hovered)
+                chat?.rowHovered = hovered
+                repaint()
+            }
+        }
+        addMouseListener(listener)
+        if (chat == null) return title
+        chat.addMouseListener(listener)
+        return JPanel(BorderLayout(px(4), 0)).apply {
+            isOpaque = false
+            add(title)
+            add(chat, BorderLayout.EAST)
+        }
+    }
+
     private fun session(root: Task, snapshot: Snapshot.Ready) {
-        val id = root.session.id
+        val session = root.session
+        val id = session.id
+        val checkout = snapshot.activity.worktrees.checkout(session.directory) ?: Worktree(session.directory, null)
         val expanded = if (root.active) id !in collapsedActive else id in expandedHistory
         val row = if (!root.active && !expanded) {
-            compactRow(root)
+            compactRow(root, checkout)
         } else {
-            detailedRow(root, snapshot.activity, expanded)
+            detailedRow(root, checkout, expanded)
         }
-        row.toolTipText = "${root.session.directory}  ·  ${root.session.title}"
+        row.toolTipText = listOfNotNull(session.directory.toString(), checkout.branch, session.title).joinToString("  ·  ")
         if (!root.canExpand) {
             row.isFocusable = false
             row.cursor = Cursor.getDefaultCursor()
-            row.isRolloverEnabled = false
         } else {
             row.addActionListener {
                 val toggled = if (root.active) collapsedActive else expandedHistory
@@ -264,20 +327,24 @@ internal class MonitorPanel(projectName: String, private val resize: () -> Unit)
         if (expanded) root.children.forEach { child(it, 1, snapshot.activity) }
     }
 
-    private fun compactRow(root: Task) = FlatButton().apply {
+    private fun compactRow(root: Task, checkout: Worktree) = FlatButton().apply {
         border = padding(8, 13, 8, 17)
         add(label(symbol = Symbol.RIGHT), BorderLayout.WEST)
-        add(label(root.session.title, root.state.symbol))
-        add(label(color = muted).apply {
+        add(sessionTitle(root, label(root.session.title, root.state.symbol)))
+        val elapsed = label(color = muted).apply {
             timers[this] = { now -> labels.finishedAgo(root.lastFinishedAt, now) }
+        }
+        add(JPanel(BorderLayout(px(12), 0)).apply {
+            isOpaque = false
+            if (checkout.branch != null) add(checkoutLabel(checkout, 120, Symbol.FOLDER))
+            add(elapsed, BorderLayout.EAST)
         }, BorderLayout.EAST)
-        accessibleContext.accessibleName = "${root.session.title}, ${labels.status(root)}"
+        accessibleContext.accessibleName = listOfNotNull(root.session.title, labels.status(root), checkout.branch).joinToString(", ")
     }
 
-    private fun detailedRow(root: Task, activity: Activity, expanded: Boolean): FlatButton {
+    private fun detailedRow(root: Task, checkout: Worktree, expanded: Boolean): FlatButton {
         val session = root.session
-        val checkout = activity.worktrees.checkout(session.directory) ?: Worktree(session.directory, null)
-        return FlatButton().apply {
+        return FlatButton().apply row@{
             border = padding(13, 13, 12, 17)
             val arrow = if (expanded) Symbol.DOWN else Symbol.RIGHT
             add(label(symbol = arrow.takeIf { root.canExpand }).apply {
@@ -288,7 +355,8 @@ internal class MonitorPanel(projectName: String, private val resize: () -> Unit)
                 isOpaque = false
                 val heading = JPanel(BorderLayout(px(12), 0)).apply {
                     isOpaque = false
-                    add(label(session.title).apply { font = font.deriveFont(Font.BOLD, font.size2D + 1f) })
+                    val title = label(session.title).apply { font = font.deriveFont(Font.BOLD, font.size2D + 1f) }
+                    add(this@row.sessionTitle(root, title))
                     add(checkoutLabel(checkout, 150, Symbol.FOLDER), BorderLayout.EAST)
                 }
                 add(heading, BorderLayout.NORTH)
@@ -306,8 +374,11 @@ internal class MonitorPanel(projectName: String, private val resize: () -> Unit)
         val offset = px(43 + 16 * (depth - 1).coerceAtMost(7))
         val places = activity.subagentWorktrees[task.session.id].orEmpty()
         rows.add(object : JPanel(BorderLayout(px(10), 0)) {
+            var hovered = false
+
             override fun paintComponent(g: Graphics) {
                 super.paintComponent(g)
+                if (hovered) paintHover(g)
                 g.color = divider
                 g.drawLine(offset, 0, offset, height / 2)
                 g.drawLine(offset, height / 2, offset + px(11), height / 2)
@@ -318,7 +389,7 @@ internal class MonitorPanel(projectName: String, private val resize: () -> Unit)
             val details = places.joinToString("  ·  ") { "${it.label} (${it.directory})" }
             val description = listOf(title.text, labels.status(task), details).filter { it.isNotBlank() }.joinToString("  ·  ")
             title.accessibleContext.accessibleName = description
-            add(title)
+            add(sessionTitle(task, title) { hovered = it })
             val info = JPanel(BorderLayout(px(12), 0)).apply {
                 isOpaque = false
                 if (places.size == 1) add(checkoutLabel(places.single(), 120, Symbol.WORKTREE))

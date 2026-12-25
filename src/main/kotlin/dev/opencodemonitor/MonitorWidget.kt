@@ -62,6 +62,7 @@ private fun searchPaths(): List<Path> {
 
 private class MonitorWidget(private val project: Project, private val scope: CoroutineScope) : CustomStatusBarWidget {
     private val button = MonitorButton { togglePopup() }
+    private val airChat = AirChat(project)
     private var snapshot: Snapshot = Snapshot.Loading
     private var popup: JBPopup? = null
     private var panel: MonitorPanel? = null
@@ -91,9 +92,12 @@ private class MonitorWidget(private val project: Project, private val scope: Cor
                     if (changed) {
                         button.render(next)
                         statusBar.updateWidget(ID)
-                        panel?.render(next)
                     }
-                    panel?.updateTimers()
+                    panel?.let { content ->
+                        val ids = availableChats()
+                        if (changed || ids != content.chatIds) content.render(next, chatIds = ids)
+                        else content.updateTimers()
+                    }
                     val active = next is Snapshot.Ready && next.activity.activeRoots > 0
                     if (active && (button.working || popup != null)) animation.start() else animation.stop()
                     when {
@@ -122,10 +126,26 @@ private class MonitorWidget(private val project: Project, private val scope: Cor
         }
     }
 
+    private fun availableChats(): Set<String> {
+        val activity = (snapshot as? Snapshot.Ready)?.activity ?: return emptySet()
+        return if (activity.roots.isEmpty()) emptySet() else airChat.availableIds()
+    }
+
+    private fun openChat(id: String) {
+        val window = popup ?: return
+        scope.launch(Dispatchers.EDT) {
+            if (popup !== window) return@launch
+            val opened = airChat.open(id)
+            if (popup !== window) return@launch
+            if (opened) window.cancel()
+            else panel?.render(snapshot, chatIds = availableChats() - id)
+        }
+    }
+
     private fun togglePopup() {
         popup?.let { it.cancel(); return }
-        val content = MonitorPanel(project.name) { resizePopup() }
-        content.render(snapshot)
+        val content = MonitorPanel(project.name, ::openChat) { resizePopup() }
+        content.render(snapshot, chatIds = availableChats())
         val window = JBPopupFactory.getInstance().createComponentPopupBuilder(content, content)
             .setProject(project)
             .setRequestFocus(true)

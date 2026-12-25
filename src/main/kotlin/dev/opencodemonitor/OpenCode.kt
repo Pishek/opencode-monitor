@@ -38,11 +38,8 @@ internal fun Collection<Worktree>.checkout(path: Path): Worktree? {
 internal data class ProjectScope(
     val directory: Path,
     val projectId: String?,
-    val git: List<Worktree>,
-    private val registered: List<Worktree>,
+    val registered: List<Worktree>,
 ) {
-    val worktrees = (git + registered).distinctBy { it.gitRoot }
-
     val query: String
         get() {
             val filter = if (projectId == null) "directory=${encode(directory.toString())}" else "project=${encode(projectId)}"
@@ -51,7 +48,8 @@ internal data class ProjectScope(
 
     fun matchesProject(id: String, path: Path) = if (projectId == null) path == directory else id == projectId
 
-    fun contains(path: Path) = path.startsWith(directory) || worktrees.checkout(path) != null
+    fun contains(path: Path, git: List<Worktree>) =
+        path.startsWith(directory) || git.checkout(path) != null || registered.checkout(path) != null
 
     private fun encode(value: String) = URLEncoder.encode(value, Charsets.UTF_8)
 }
@@ -67,17 +65,19 @@ internal inline fun <T> decode(parse: () -> T): T = try {
     throw MonitorFailure(Problem.INVALID_RESPONSE)
 }
 
-internal fun projectScope(base: Path, git: List<Worktree>, json: String): ProjectScope = decode {
+internal fun projectScopes(base: Path, git: List<Worktree>, json: String): List<ProjectScope> = decode {
     val roots = git.map { it.gitRoot }.toSet() + setOf(base.gitPath())
-    val match = Json.parseToJsonElement(json).jsonArray.map { it.jsonObject }.firstOrNull { project ->
-        Path.of(project.required("canonical")).normalize().gitPath() in roots ||
-            project["sandboxes"]?.jsonArray.orEmpty().any { Path.of(it.jsonPrimitive.content).gitPath() == base.gitPath() }
+    // Adding or changing origin can leave earlier sessions under a different ID for the same checkout.
+    val matches = Json.parseToJsonElement(json).jsonArray.mapNotNull { element ->
+        val project = element.jsonObject
+        val canonical = Path.of(project.required("canonical")).normalize()
+        val sandboxes = project["sandboxes"]?.jsonArray.orEmpty().map { Path.of(it.jsonPrimitive.content).normalize() }
+        if (canonical.gitPath() !in roots && sandboxes.none { it.gitPath() == base.gitPath() }) return@mapNotNull null
+        val id = project.required("id")
+        if (id == "global") return@mapNotNull null
+        ProjectScope(base, id, (listOf(canonical) + sandboxes).map { Worktree(it, null) })
     }
-    val id = match?.required("id")?.takeUnless { it == "global" }
-    val otherRoots = if (match != null && id != null) {
-        listOf(match.required("canonical")) + match["sandboxes"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content }
-    } else emptyList()
-    ProjectScope(base, id, git, otherRoots.map { Worktree(Path.of(it).normalize(), null) })
+    matches.distinctBy { it.projectId }.ifEmpty { listOf(ProjectScope(base, null, emptyList())) }
 }
 
 internal fun parseSessions(json: String, scope: ProjectScope): SessionPage = decode {
@@ -99,9 +99,19 @@ internal fun parseSessions(json: String, scope: ProjectScope): SessionPage = dec
                 "interrupted" -> State.INTERRUPTED
                 else -> State.IDLE
             },
+            time.text("updated")?.toLong(),
         )
     }
     SessionPage(sessions, rows.size > SESSION_LIMIT)
+}
+
+internal fun mergePages(pages: List<SessionPage>): SessionPage {
+    if (pages.size == 1) return pages.single()
+    // Use OpenCode's cursor order before applying the shared limit, even if a session moved between reads.
+    val newest = pages.flatMap { it.sessions }
+        .sortedWith(compareByDescending<Session> { it.updated }.thenByDescending { it.id })
+        .distinctBy { it.id }
+    return SessionPage(newest.take(SESSION_LIMIT), newest.size > SESSION_LIMIT || pages.any { it.hasMore })
 }
 
 internal class OpenCodeCli(
@@ -109,7 +119,8 @@ internal class OpenCodeCli(
     private val paths: List<Path>,
     private val commands: Commands,
 ) {
-    private var scope: ProjectScope? = null
+    private var scopes = emptyList<ProjectScope>()
+    private var git = emptyList<Worktree>()
     private var nextRefresh = 0L
     private var lastGitCheck = 0L
     private val tracker = SubagentWorktrees()
@@ -117,28 +128,31 @@ internal class OpenCodeCli(
     fun snapshot(): Activity {
         val cli = executable("opencode", paths) ?: throw MonitorFailure(Problem.NO_CLI)
         val now = System.currentTimeMillis()
-        var project = scope?.takeIf { now < nextRefresh } ?: run {
-            val git = worktrees()
+        if (now >= nextRefresh) {
+            git = worktrees()
             lastGitCheck = now
-            projectScope(base, git, commands.run(cli, "api", "get", "/api/project")).also {
-                scope = it
-                nextRefresh = now + 30_000
-            }
+            scopes = projectScopes(base, git, commands.run(cli, "api", "get", "/api/project"))
+            nextRefresh = now + 30_000
         }
-        val page = parseSessions(commands.run(cli, "api", "get", project.query), project)
+        val pages = scopes.associateWith { project ->
+            parseSessions(commands.run(cli, "api", "get", project.query), project)
+        }
         // A temporary checkout may be created and removed between two project refreshes.
-        val refreshGit = lastGitCheck < now && page.sessions.any { session ->
-            val recent = session.busy || (session.ended ?: 0) >= lastGitCheck
-            recent && (session.parentId != null || !project.contains(session.directory))
+        val refreshGit = lastGitCheck < now && pages.any { (project, page) ->
+            page.sessions.any { session ->
+                val recent = session.busy || (session.ended ?: 0) >= lastGitCheck
+                recent && (session.parentId != null || !project.contains(session.directory, git))
+            }
         }
         if (refreshGit) {
             lastGitCheck = now
-            project = project.copy(git = worktrees())
-            scope = project
+            git = worktrees()
         }
-        val local = page.sessions.filter { project.contains(it.directory) || tracker.recognizes(it) }
-        val activity = page.copy(sessions = local).activity(project.worktrees)
-        return tracker.track(activity, project.git)
+        val local = pages.map { (project, page) ->
+            page.copy(sessions = page.sessions.filter { project.contains(it.directory, git) || tracker.recognizes(it) })
+        }
+        val worktrees = (git + scopes.flatMap { it.registered }).distinctBy { it.gitRoot }
+        return tracker.track(mergePages(local).activity(worktrees), git)
     }
 
     fun withToolWorktrees(activity: Activity): Activity {

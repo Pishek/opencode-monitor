@@ -76,6 +76,38 @@ class CommandsTest {
     }
 
     @Test
+    fun `an empty project after adding origin does not hide the previous history`(@TempDir dir: Path) {
+        val cli = dir.resolve("opencode")
+        cli.writeText(
+            """
+            |#!/bin/sh
+            |case "${'$'}3" in
+            |  /api/project) echo '[
+            |    {"id":"remote","canonical":"/project"},
+            |    {"id":"initial","canonical":"/project"},
+            |    {"id":"foreign","canonical":"/other"}
+            |  ]' ;;
+            |  /api/session\?project=remote*) echo '{"data":[]}' ;;
+            |  /api/session\?project=initial*) echo '{"data":[
+            |    {"id":"root","projectID":"initial","location":{"directory":"/project"},
+            |     "time":{"busy":1,"idle":4,"updated":4}},
+            |    {"id":"child","parentID":"root","projectID":"initial","location":{"directory":"/project"},
+            |     "time":{"busy":2,"idle":3,"updated":3}}
+            |  ]}' ;;
+            |  *) exit 2 ;;
+            |esac
+            """.trimMargin(),
+        )
+        assertTrue(cli.toFile().setExecutable(true))
+        val client = OpenCodeCli(Path.of("/project"), listOf(dir), Commands())
+        val history = client.snapshot()
+        val session = history.roots.single()
+        assertEquals("root", session.session.id)
+        assertEquals("child", session.children.single().session.id)
+        assertEquals(history, client.snapshot())
+    }
+
+    @Test
     fun `only local children get assistant lookups and missing history leaves the tree usable`(@TempDir dir: Path) {
         val git = dir.resolve("git")
         git.writeText("#!/bin/sh\nprintf 'worktree /project\\0branch refs/heads/main\\0\\0worktree /one\\0detached\\0\\0'\n")

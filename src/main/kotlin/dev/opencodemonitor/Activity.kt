@@ -15,6 +15,7 @@ internal data class Session(
     val started: Long?,
     val ended: Long?,
     val lastState: State,
+    val updated: Long? = null,
 ) {
     val busy: Boolean get() = started != null && (ended == null || started > ended)
 }

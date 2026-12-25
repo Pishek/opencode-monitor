@@ -16,6 +16,8 @@ internal fun px(value: Int): Int = JBUI.scale(value)
 internal val muted = JBColor(0x606773, 0xADB3BD)
 internal val divider = JBColor(0xDEDFE3, 0x42454B)
 internal val hover = JBColor(0xE8EDF4, 0x363E4C)
+internal val chatHover = JBColor(0xC5D8F3, 0x4C6385)
+internal val chatArrowHover = JBColor(0x174A91, 0xF1F6FF)
 internal val foreground = JBColor.foreground()
 
 internal enum class Symbol(val tint: Color) {
@@ -23,9 +25,10 @@ internal enum class Symbol(val tint: Color) {
     WAITING(JBColor(0x7948BF, 0xC5A3FF)),
     DONE(JBColor(0x157C4E, 0x73D5A1)),
     FAILED(JBColor(0xC3333A, 0xFF8388)),
-    STOPPED(muted), DOWN(muted), UP(muted), RIGHT(muted), BRANCH(muted), WORKTREE(muted), FOLDER(muted), LOGO(foreground);
+    STOPPED(muted), DOWN(muted), UP(muted), RIGHT(muted), OPEN_CHAT(muted),
+    BRANCH(muted), WORKTREE(muted), FOLDER(muted), LOGO(foreground);
 
-    fun icon(size: Int = 16): Icon = object : Icon {
+    fun icon(size: Int = 16, color: Color = tint): Icon = object : Icon {
         override fun getIconWidth() = px(size)
         override fun getIconHeight() = iconWidth
 
@@ -36,7 +39,7 @@ internal enum class Symbol(val tint: Color) {
                 g.scale(iconWidth / 16.0, iconHeight / 16.0)
                 g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
                 g.stroke = BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
-                g.color = tint
+                g.color = color
                 draw(g)
             } finally {
                 g.dispose()
@@ -67,6 +70,11 @@ internal enum class Symbol(val tint: Color) {
                 g.draw(Line2D.Double(8.0, 10.8, 8.0, 11.0))
             }
             STOPPED -> g.fillRoundRect(4, 4, 8, 8, 2, 2)
+            OPEN_CHAT -> {
+                g.drawLine(4, 12, 12, 4)
+                g.drawLine(5, 4, 12, 4)
+                g.drawLine(12, 4, 12, 11)
+            }
             DOWN, UP, RIGHT -> {
                 if (this == UP) g.rotate(Math.PI, 8.0, 8.0)
                 if (this == RIGHT) g.rotate(-Math.PI / 2, 8.0, 8.0)

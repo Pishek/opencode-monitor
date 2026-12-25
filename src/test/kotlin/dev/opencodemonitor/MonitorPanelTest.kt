@@ -4,6 +4,8 @@ import com.intellij.util.ui.JBUI.CurrentTheme.StatusBar
 import java.awt.Component
 import java.awt.Container
 import java.awt.Point
+import java.awt.event.MouseEvent
+import java.awt.image.BufferedImage
 import java.nio.file.Path
 import java.time.LocalDate
 import java.time.ZoneId
@@ -13,17 +15,132 @@ import javax.swing.SwingUtilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class MonitorPanelTest {
+    private fun testPanel() = MonitorPanel("project", { error("Unexpected chat request: $it") }) {}
+
     private fun Component.descendants(): List<Component> =
         if (this is Container) listOf(this) + components.flatMap { it.descendants() } else listOf(this)
 
     private fun MonitorPanel.layoutRows() {
         size = preferredSize
         descendants().filterIsInstance<Container>().forEach { it.doLayout() }
+    }
+
+    private fun Component.paintedImage(): BufferedImage {
+        val image = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
+        val graphics = image.createGraphics()
+        try {
+            paint(graphics)
+        } finally {
+            graphics.dispose()
+        }
+        return image
+    }
+
+    private fun Component.mouse(event: Int) = dispatchEvent(MouseEvent(this, event, 0, 0, 1, 1, 0, false))
+
+    @Test
+    fun `chat buttons follow exact IDs and do not toggle the session`() {
+        SwingUtilities.invokeAndWait {
+            val root = Session("main", null, "Same title", "build", Path.of("/app"), 1000, 9000, State.IDLE)
+            val child = root.copy(id = "child", parentId = root.id, directory = Path.of("/other"))
+            val other = child.copy(id = "unavailable")
+            val snapshot = Snapshot.Ready(SessionPage(listOf(root, child, other), false).activity(emptyList()))
+            val opened = mutableListOf<String>()
+            val panel = MonitorPanel("project", { opened.add(it) }) {}
+            fun buttons() = panel.descendants().filterIsInstance<ChatButton>()
+            fun toggle() = panel.descendants().filterIsInstance<FlatButton>().single { it !is ChatButton }
+            panel.render(snapshot)
+            assertTrue(buttons().isEmpty())
+            panel.render(snapshot, chatIds = setOf(root.id, child.id))
+            buttons().single().doClick(0)
+            assertEquals(listOf(root.id), opened)
+            assertEquals(1, buttons().size)
+            toggle().doClick(0)
+            panel.layoutRows()
+            assertEquals(2, buttons().size)
+            val height = panel.preferredSize.height
+            buttons().last().doClick(0)
+            assertEquals(listOf(root.id, child.id), opened)
+            assertEquals(height, panel.preferredSize.height)
+            panel.render(snapshot, chatIds = emptySet())
+            assertTrue(buttons().isEmpty())
+            assertEquals(height, panel.preferredSize.height)
+        }
+    }
+
+    @Test
+    fun `chat arrow appears on row hover without moving the label`() {
+        SwingUtilities.invokeAndWait {
+            val root = Session("id", null, "Greeting", "build", Path.of("/app"), 1000, null, State.IDLE)
+            val panel = testPanel()
+            panel.render(Snapshot.Ready(SessionPage(listOf(root), false).activity(emptyList())), chatIds = setOf(root.id))
+            panel.layoutRows()
+            val row = panel.descendants().filterIsInstance<FlatButton>().single { it !is ChatButton }
+            val button = row.descendants().filterIsInstance<ChatButton>().single()
+            val title = row.descendants().filterIsInstance<JLabel>().single { it.text == root.title }
+            val original = title.bounds
+            fun painted(): Boolean {
+                val image = button.paintedImage()
+                return image.getRGB(0, 0, image.width, image.height, null, 0, image.width).any { it != 0 }
+            }
+            assertFalse(painted())
+            row.mouse(MouseEvent.MOUSE_ENTERED)
+            assertTrue(painted())
+            assertEquals(original, title.bounds)
+            row.mouse(MouseEvent.MOUSE_EXITED)
+            assertFalse(painted())
+            button.model.isRollover = true
+            assertTrue(painted())
+        }
+    }
+
+    @Test
+    fun `sessions and subagents highlight the whole row including over the chat arrow`() {
+        SwingUtilities.invokeAndWait {
+            val root = Session("root", null, "Greeting", "build", Path.of("/app"), 1000, 9000, State.IDLE)
+            val child = root.copy(id = "child", parentId = root.id, title = "Checks")
+            val panel = testPanel()
+            val snapshot = Snapshot.Ready(SessionPage(listOf(root, child), false).activity(emptyList()))
+            panel.render(snapshot, chatIds = setOf(root.id, child.id))
+            panel.descendants().filterIsInstance<FlatButton>().single { it !is ChatButton }.doClick(0)
+            panel.layoutRows()
+            val rows = panel.descendants().filterIsInstance<JScrollPane>().single().viewport.view as Container
+            fun Component.highlighted(): Boolean {
+                val image = paintedImage()
+                return listOf(px(5), width - px(5)).all { image.getRGB(it, height / 2) == hover.rgb }
+            }
+            for (row in rows.components.takeLast(2)) {
+                val chat = row.descendants().filterIsInstance<ChatButton>().single()
+                val edge = SwingUtilities.convertPoint(chat, px(3), chat.height / 2, row)
+                fun chatBackground() = row.paintedImage().getRGB(edge.x, edge.y)
+                assertFalse(row.highlighted())
+                row.mouse(MouseEvent.MOUSE_ENTERED)
+                assertTrue(row.highlighted())
+                assertEquals(hover.rgb, chatBackground())
+                row.mouse(MouseEvent.MOUSE_EXITED)
+                chat.mouse(MouseEvent.MOUSE_ENTERED)
+                assertTrue(row.highlighted())
+                assertNotEquals(hover.rgb, chatBackground())
+                chat.mouse(MouseEvent.MOUSE_EXITED)
+                row.mouse(MouseEvent.MOUSE_ENTERED)
+                assertEquals(hover.rgb, chatBackground())
+                row.mouse(MouseEvent.MOUSE_EXITED)
+                assertFalse(row.highlighted())
+            }
+            panel.render(snapshot, chatIds = emptySet())
+            panel.layoutRows()
+            val withoutChat = rows.components.last()
+            withoutChat.mouse(MouseEvent.MOUSE_ENTERED)
+            assertTrue(withoutChat.highlighted())
+            withoutChat.mouse(MouseEvent.MOUSE_EXITED)
+            assertFalse(withoutChat.highlighted())
+        }
     }
 
     @Test
@@ -40,7 +157,7 @@ class MonitorPanelTest {
             button.model.isRollover = false
             button.open = false
             assertSame(StatusBar.Widget.FOREGROUND, status.foreground)
-            val panel = MonitorPanel("project") {}
+            val panel = testPanel()
             val heading = panel.descendants().filterIsInstance<JLabel>().single { it.text == "OpenCode" }
             assertTrue(heading.font.isBold)
         }
@@ -51,7 +168,7 @@ class MonitorPanelTest {
         SwingUtilities.invokeAndWait {
             val root = Session("1", null, "Greeting", "build", Path.of("/app"), 1000, 10000, State.IDLE)
             val children = listOf("one", "two").map { root.copy(id = it, parentId = root.id, title = it) }
-            val panel = MonitorPanel("project") {}
+            val panel = testPanel()
             panel.render(Snapshot.Ready(SessionPage(children + root, false).activity(emptyList())))
             val anchor = Point(-360, 970)
             val width = px(120)
@@ -81,7 +198,7 @@ class MonitorPanelTest {
             val root = Session("past", null, "Greeting", "build", Path.of("/app"), 1000, 10000, State.IDLE)
             val children = listOf("one", "two").map { root.copy(id = it, parentId = root.id, title = it) }
             val active = (1..8).map { root.copy(id = "live$it", title = "Live $it", ended = null) }
-            panel = MonitorPanel("project") {}
+            panel = testPanel()
             panel.render(Snapshot.Ready(SessionPage(active + root + children, false).activity(emptyList())))
             panel.layoutRows()
             scroll = panel.descendants().filterIsInstance<JScrollPane>().single()
@@ -110,7 +227,7 @@ class MonitorPanelTest {
             val child = done.copy(id = "child", parentId = done.id, title = "Checks")
             val live = done.copy(id = "live", title = "Live", ended = null)
             val button = MonitorButton {}
-            val panel = MonitorPanel("project") {}
+            val panel = testPanel()
             fun render(vararg rows: Session): List<String> {
                 val data = Snapshot.Ready(SessionPage(rows.toList(), false).activity(emptyList()))
                 panel.render(data)
@@ -136,7 +253,7 @@ class MonitorPanelTest {
             val noon = LocalDate.of(2026, 12, 25).atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
             val root = Session("1", null, "Build", "build", Path.of("/app"), noon - 122_000, noon - 120_000, State.IDLE)
             val child = root.copy(id = "2", title = "Checks", parentId = root.id, ended = noon)
-            val panel = MonitorPanel("project") {}
+            val panel = testPanel()
             fun render(task: Session) {
                 panel.render(Snapshot.Ready(SessionPage(listOf(task, child), false).activity(emptyList())))
             }
@@ -170,21 +287,55 @@ class MonitorPanelTest {
     }
 
     @Test
-    fun `a finished session without children expands to its branch and duration`() {
+    fun `a finished session keeps its branch when toggled and expands to its duration`() {
         SwingUtilities.invokeAndWait {
             val root = Session("1", null, "Build", "build", Path.of("/app"), 1000, 4000, State.FAILED)
             val data = SessionPage(listOf(root), false).activity(listOf(Worktree(root.directory, "main")))
-            val panel = MonitorPanel("project") {}
+            val panel = testPanel()
             panel.render(Snapshot.Ready(data))
             fun row() = panel.descendants().filterIsInstance<FlatButton>().single()
             fun texts() = row().descendants().filterIsInstance<JLabel>().map { it.text }
             assertTrue(row().accessibleContext.accessibleName.contains(Labels().status(data.roots.single())))
-            assertFalse("main" in texts())
+            assertTrue("main" in texts())
+            assertFalse("00:03" in texts())
             row().doClick(0)
             assertTrue("main" in texts())
             assertTrue("00:03" in texts())
             row().doClick(0)
             assertFalse("00:03" in texts())
+            assertTrue("main" in texts())
+        }
+    }
+
+    @Test
+    fun `compact history fits a long branch between chat and time and omits unnamed checkouts`() {
+        SwingUtilities.invokeAndWait {
+            val now = LocalDate.of(2026, 12, 25).atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val root = Session("r", null, "Review ".repeat(20), "build", Path.of("/app"), 1, now - 1_320_000, State.IDLE)
+            val page = SessionPage(listOf(root), false)
+            val panel = testPanel()
+            fun render(branch: String?) {
+                val activity = page.activity(listOf(Worktree(root.directory, branch)))
+                panel.render(Snapshot.Ready(activity), chatIds = setOf(root.id))
+                panel.updateTimers(now)
+                panel.layoutRows()
+            }
+            val branch = "feature/" + "search-".repeat(12)
+            render(branch)
+            val chat = panel.descendants().filterIsInstance<ChatButton>().single()
+            val labels = panel.descendants().filterIsInstance<JLabel>()
+            val name = labels.single { it.text == branch }
+            val elapsed = labels.single { it.text == Labels().finishedAgo(now - 1_320_000, now) }
+            fun left(c: Component) = SwingUtilities.convertPoint(c, 0, 0, panel).x
+            assertTrue(name.icon != null && name.width > 0)
+            assertTrue(left(chat) + chat.width <= left(name))
+            assertTrue(left(name) + name.width < left(elapsed))
+            assertTrue(left(elapsed) + elapsed.width <= panel.width)
+            val row = panel.descendants().filterIsInstance<FlatButton>().single { it !is ChatButton }
+            assertTrue(row.toolTipText.contains(branch))
+            assertTrue(row.accessibleContext.accessibleName.contains(branch))
+            render(null)
+            assertFalse(panel.descendants().filterIsInstance<JLabel>().any { it.text == branch || it.text == "app" })
         }
     }
 
@@ -198,7 +349,7 @@ class MonitorPanelTest {
             val base = SessionPage(listOf(root, child), false).activity(emptyList())
             val snapshot = Snapshot.Ready(base.copy(subagentWorktrees = mapOf(child.id to listOf(checkout))))
             val button = MonitorButton {}
-            val panel = MonitorPanel("project") {}
+            val panel = testPanel()
             fun title() = panel.descendants().filterIsInstance<JLabel>().find { it.text == child.title }
             fun toggle() = panel.descendants().filterIsInstance<FlatButton>().single().doClick(0)
             button.render(snapshot)
