@@ -18,7 +18,7 @@ class SubagentWorktreesTest {
     private val tracker = SubagentWorktrees()
 
     private fun track(vararg sessions: Session, trees: List<Worktree> = git): Activity {
-        val activity = SessionPage(listOf(parent) + sessions, false).activity(trees, 8000)
+        val activity = SessionPage(listOf(parent) + sessions, false).activity(trees)
         return tracker.track(activity, trees)
     }
 
@@ -76,7 +76,7 @@ class SubagentWorktreesTest {
     @Test
     fun `ignore reads command strings unrelated paths failed edits and calls outside the turn`() {
         val path = """{"path":"/repo/.trees/auth/readme"}"""
-        val activity = tracker.refresh(track(child.copy(ended = 4000))) {
+        val activity = tracker.refresh(track(child.copy(ended = 4000)), now = 8000) {
             messages(
                 tool("read", path), tool("edit", path, status = "error"), tool("write", path, time = 1099),
                 tool("edit", path, time = 4001), tool("shell", """{"command":"cd /repo/.trees/auth"}"""),
@@ -102,6 +102,24 @@ class SubagentWorktreesTest {
         val resumed = done.copy(started = 6000)
         assertFalse(tracker.recognizes(resumed))
         assertTrue(tracker.refresh(track(resumed)) { messages(shell) }.subagentWorktrees.isEmpty())
+    }
+
+    @Test
+    fun `old history keeps its labels without reading old messages`() {
+        val old = child.copy(ended = 2000)
+        val recent = child.copy(id = "b", ended = 2001)
+        val direct = old.copy(id = "c", directory = feature.directory)
+        val requested = mutableListOf<String>()
+        val result = tracker.refresh(track(old, recent, direct), now = 62_001) {
+            requested.add(it.id)
+            messages(shell)
+        }
+        assertEquals(listOf(recent.id), requested)
+        assertEquals(3, result.roots.single().children.size)
+        assertEquals(listOf(feature), result.subagentWorktrees[direct.id])
+        assertEquals(listOf(detached), result.subagentWorktrees[recent.id])
+        val later = tracker.refresh(track(old, recent, direct), now = 200_000) { error("Old history") }
+        assertEquals(result, later)
     }
 
     @Test

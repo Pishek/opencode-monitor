@@ -48,6 +48,34 @@ class CommandsTest {
     }
 
     @Test
+    fun `a fresh client restores completed sessions and their children from the project list`(@TempDir dir: Path) {
+        val cli = dir.resolve("opencode")
+        cli.writeText(
+            """
+            |#!/bin/sh
+            |case "${'$'}3" in
+            |  /api/project) echo '[{"id":"p","canonical":"/project"}]' ;;
+            |  /api/session\?project=p*) echo '{"data":[
+            |    {"id":"child","parentID":"root","projectID":"p","location":{"directory":"/project"},
+            |     "time":{"busy":2000,"idle":7000}},
+            |    {"id":"root","projectID":"p","location":{"directory":"/project"},
+            |     "time":{"busy":1000,"idle":8000}}
+            |  ]}' ;;
+            |  *) exit 2 ;;
+            |esac
+            """.trimMargin(),
+        )
+        assertTrue(cli.toFile().setExecutable(true))
+        fun reopen() = OpenCodeCli(Path.of("/project"), listOf(dir), Commands()).snapshot()
+        val history = reopen()
+        val session = history.roots.single()
+        assertEquals("root", session.session.id)
+        assertEquals(5000L, session.children.single().duration(System.currentTimeMillis()))
+        assertEquals(0, history.activeRoots)
+        assertEquals(history, reopen())
+    }
+
+    @Test
     fun `only local children get assistant lookups and missing history leaves the tree usable`(@TempDir dir: Path) {
         val git = dir.resolve("git")
         git.writeText("#!/bin/sh\nprintf 'worktree /project\\0branch refs/heads/main\\0\\0worktree /one\\0detached\\0\\0'\n")

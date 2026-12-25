@@ -137,7 +137,7 @@ internal class OpenCodeCli(
             scope = project
         }
         val local = page.sessions.filter { project.contains(it.directory) || tracker.recognizes(it) }
-        val activity = page.copy(sessions = local).activity(project.worktrees, System.currentTimeMillis())
+        val activity = page.copy(sessions = local).activity(project.worktrees)
         return tracker.track(activity, project.git)
     }
 

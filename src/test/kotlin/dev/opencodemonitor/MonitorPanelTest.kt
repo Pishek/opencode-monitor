@@ -16,13 +16,39 @@ class MonitorPanelTest {
         if (this is Container) listOf(this) + components.flatMap { it.descendants() } else listOf(this)
 
     @Test
+    fun `history follows live sessions and leaves the status bar counts clear when idle`() {
+        SwingUtilities.invokeAndWait {
+            val done = Session("past", null, "Past", "build", Path.of("/app"), 1000, 3000, State.IDLE)
+            val child = done.copy(id = "child", parentId = done.id, title = "Checks")
+            val live = done.copy(id = "live", title = "Live", ended = null)
+            val button = MonitorButton {}
+            val panel = MonitorPanel("project") {}
+            fun render(vararg rows: Session): List<String> {
+                val data = Snapshot.Ready(SessionPage(rows.toList(), false).activity(emptyList()))
+                panel.render(data)
+                button.render(data)
+                return panel.descendants().filterIsInstance<JLabel>().map { it.text }
+            }
+            val history = Labels().history
+            val mixed = render(done, child, live)
+            val expected = listOf("Live", history, "Past", "Checks")
+            assertEquals(expected, mixed.filter { it in expected })
+            assertTrue(button.accessibleContext.accessibleName.contains(Labels().count(1, false)))
+            assertTrue(history in render(done, child))
+            assertEquals("OpenCode", button.accessibleContext.accessibleName.trim())
+            assertFalse(history in render(live))
+            assertTrue(Labels().empty in render())
+        }
+    }
+
+    @Test
     fun `status and live popup preserve collapse and recover from disconnection`() {
         SwingUtilities.invokeAndWait {
             val now = System.currentTimeMillis()
             val root = Session("1", null, "Long title ".repeat(20), "build", Path.of("/app"), now - 5000, now - 3000, State.IDLE)
             val child = root.copy(id = "2", title = "<html>Untrusted", parentId = root.id, ended = null)
             val checkout = Worktree(Path.of("/worktrees/auth"), "feat/" + "auth".repeat(12))
-            val base = SessionPage(listOf(root, child), false).activity(emptyList(), now)
+            val base = SessionPage(listOf(root, child), false).activity(emptyList())
             val snapshot = Snapshot.Ready(base.copy(subagentWorktrees = mapOf(child.id to listOf(checkout))))
             val button = MonitorButton {}
             val panel = MonitorPanel("project") {}

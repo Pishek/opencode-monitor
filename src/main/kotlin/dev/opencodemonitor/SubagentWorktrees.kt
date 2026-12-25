@@ -8,6 +8,8 @@ import kotlinx.serialization.json.jsonObject
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 
+private const val FINAL_LOOKUP_WINDOW_MS = 60_000L
+
 internal fun toolPaths(json: String, session: Session): Set<Path> = decode {
     val started = session.started ?: return@decode emptySet()
     val paths = mutableSetOf<Path>()
@@ -56,8 +58,13 @@ internal class SubagentWorktrees {
         fun matches(other: Session) = session.started == other.started && session.directory == other.directory &&
             session.parentId == other.parentId
 
-        fun needsLookup(now: Long) = direct == null && session.started != null && !finished &&
-            root in git && git.size > 1 && (!session.busy || now - checkedAt >= 2_000)
+        fun needsLookup(now: Long): Boolean {
+            if (direct != null || session.started == null || finished || root !in git || git.size <= 1) return false
+            if (session.busy) return now - checkedAt >= 2_000
+            // Reopening a project should not fetch message bodies for old history.
+            val ended = session.ended ?: return false
+            return now - ended <= FINAL_LOOKUP_WINDOW_MS
+        }
     }
 
     private val runs = mutableMapOf<String, Run>()

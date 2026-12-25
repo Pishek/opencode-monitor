@@ -174,6 +174,7 @@ internal class MonitorPanel(projectName: String, private val resize: () -> Unit)
                 if (activity.roots.isEmpty()) message(labels.empty)
                 activity.roots.forEachIndexed { index, root ->
                     if (index != 0) rows.line()
+                    if (index == activity.activeRoots) message(labels.history)
                     session(root, snapshot)
                 }
                 if (activity.limited) message(labels.incomplete)

@@ -11,7 +11,7 @@ class ActivityTest {
     private val root = Session("a", null, "Review", "build", directory, 100_000, 95_000, State.IDLE)
     private val child = root.copy(id = "b", parentId = "a", started = 102_205, ended = null)
 
-    private fun snapshot(vararg rows: Session) = SessionPage(rows.toList(), false).activity(emptyList(), 115_000)
+    private fun snapshot(vararg rows: Session) = SessionPage(rows.toList(), false).activity(emptyList())
 
     @Test
     fun `Air Monitor Live transitions follow execution timestamps even with a previous outcome`() {
@@ -60,17 +60,71 @@ class ActivityTest {
     }
 
     @Test
-    fun `recent failures expire and the next busy period overrides their outcome`() {
+    fun `failures remain in history without overriding a newer result or the next busy period`() {
         val error = root.copy(ended = 105_000, lastState = State.FAILED)
         assertEquals(State.FAILED, snapshot(error).state)
         assertEquals(State.WORKING, snapshot(error.copy(started = 106_000)).state)
-        assertTrue(SessionPage(listOf(error), false).activity(emptyList(), 165_001).roots.isEmpty())
+        val success = root.copy(id = "new", ended = 110_000)
+        val result = snapshot(error, success)
+        assertEquals(State.IDLE, result.state)
+        assertEquals(listOf(State.IDLE, State.FAILED), result.roots.map { it.state })
         assertEquals(State.IDLE, snapshot(root.copy(ended = 105_000), child.copy(ended = 104_000, lastState = State.FAILED)).state)
     }
 
     @Test
+    fun `all active roots precede five complete trees ranked by their last finish`() {
+        val done = (1..7).map { n ->
+            root.copy(id = "done$n", started = 100L - n, ended = 1000L * n)
+        }
+        val nested = child.copy(parentId = "done1", started = 300, ended = 500)
+        val leaf = child.copy(id = "leaf", parentId = nested.id, started = 400, ended = 8000, lastState = State.INTERRUPTED)
+        val active = (1..6).map { root.copy(id = "live$it", started = it.toLong(), ended = null) }
+        val rows = done + active + nested + leaf
+        val result = snapshot(*rows.toTypedArray())
+        assertEquals(6, result.activeRoots)
+        assertEquals(0, result.runningChildren)
+        assertEquals(State.WORKING, result.state)
+        assertEquals(active.reversed(), result.roots.take(6).map { it.session })
+        val history = result.roots.drop(6)
+        assertEquals(listOf("done1", "done7", "done6", "done5", "done4"), history.map { it.session.id })
+        assertEquals(leaf, history.first().children.single().children.single().session)
+        assertEquals(result, snapshot(*rows.reversed().toTypedArray()))
+    }
+
+    @Test
+    fun `waiting roots retain completed siblings and move to history only after the last child finishes`() {
+        val waiting = root.copy(started = 100, ended = 500)
+        val old = child.copy(id = "old", started = 200, ended = 400)
+        val history = (1..5).map { root.copy(id = "h$it", ended = 105_000L + it) }
+        val ongoing = snapshot(waiting, old, child, *history.toTypedArray())
+        assertEquals(State.WAITING, ongoing.state)
+        assertEquals(1, ongoing.activeRoots)
+        assertEquals(1, ongoing.runningChildren)
+        assertEquals(6, ongoing.roots.size)
+        assertEquals(listOf(child, old), ongoing.roots.first().children.map { it.session })
+        val finished = snapshot(waiting, old, child.copy(ended = 110_000), *history.toTypedArray())
+        assertEquals(0, finished.activeRoots)
+        assertEquals(0, finished.runningChildren)
+        assertEquals(listOf("a", "h5", "h4", "h3", "h2"), finished.roots.map { it.session.id })
+        assertEquals(2, finished.roots.first().children.size)
+        val resumed = snapshot(waiting.copy(started = 112_000), old, child.copy(ended = 110_000), *history.toTypedArray())
+        assertEquals(1, resumed.activeRoots)
+        assertEquals(6, resumed.roots.size)
+        assertEquals(1, resumed.roots.count { it.session.id == "a" })
+    }
+
+    @Test
+    fun `unused sessions and completed orphans do not take a history slot`() {
+        val empty = root.copy(started = null, ended = null)
+        val orphan = child.copy(parentId = "outside", ended = 108_000)
+        val done = root.copy(id = "done", started = 1, ended = 2)
+        val result = snapshot(empty, orphan, done)
+        assertEquals(listOf(done), result.roots.map { it.session })
+    }
+
+    @Test
     fun `truncated page retains activity without assigning an orphan to another root`() {
-        val incomplete = SessionPage(listOf(child), true).activity(emptyList(), 110_000)
+        val incomplete = SessionPage(listOf(child), true).activity(emptyList())
         assertTrue(incomplete.limited)
         assertEquals("a", incomplete.roots.single().session.parentId)
         assertEquals(1, incomplete.activeRoots)

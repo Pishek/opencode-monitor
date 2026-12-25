@@ -58,7 +58,7 @@ class OpenCodeTest {
         assertFalse(result.hasMore)
         assertEquals(2, result.sessions.size)
         assertEquals("build · a", result.sessions.first().title)
-        assertEquals(State.WORKING, result.activity(git, 8000).state)
+        assertEquals(State.WORKING, result.activity(git).state)
         assertEquals(State.INTERRUPTED, result.sessions.last().lastState)
     }
 
