@@ -1,0 +1,155 @@
+package dev.opencodemonitor
+
+import com.intellij.ide.trustedProjects.TrustedProjects
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.popup.JBPopup
+import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.wm.CustomStatusBarWidget
+import com.intellij.openapi.wm.StatusBar
+import com.intellij.openapi.wm.StatusBarWidgetFactory
+import com.intellij.ui.awt.RelativePoint
+import com.intellij.util.EnvironmentUtil
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
+import java.awt.Point
+import java.io.File
+import java.nio.file.InvalidPathException
+import java.nio.file.Path
+import javax.swing.Timer
+
+private const val ID = "OpenCodeMonitor"
+
+/** Provides one monitor for each local project status bar. */
+internal class MonitorWidgetFactory : StatusBarWidgetFactory {
+    override fun getId() = ID
+    override fun getDisplayName() = "OpenCode Monitor"
+    override fun isAvailable(project: Project) = project.basePath != null
+
+    override fun createWidget(project: Project, scope: CoroutineScope): CustomStatusBarWidget =
+        MonitorWidget(project, scope)
+}
+
+internal sealed interface Snapshot {
+    data object Loading : Snapshot
+    data class Ready(val activity: Activity) : Snapshot
+    data class Unavailable(val problem: Problem) : Snapshot
+}
+
+private fun searchPaths(): List<Path> {
+    val home = Path.of(System.getProperty("user.home"))
+    val path = EnvironmentUtil.getValue("PATH").orEmpty().split(File.pathSeparatorChar)
+    return path.mapNotNull {
+        try {
+            Path.of(it).takeIf(Path::isAbsolute)
+        } catch (_: InvalidPathException) {
+            null
+        }
+    } + listOf(home.resolve(".opencode/bin"), home.resolve(".local/bin"))
+}
+
+private class MonitorWidget(private val project: Project, private val scope: CoroutineScope) : CustomStatusBarWidget {
+    private val button = MonitorButton { togglePopup() }
+    private var snapshot: Snapshot = Snapshot.Loading
+    private var popup: JBPopup? = null
+    private var panel: MonitorPanel? = null
+    private var polling: Job? = null
+    private val animation = Timer(100) {
+        if (button.isShowing && button.working) button.repaint()
+        panel?.repaint()
+    }
+
+    override fun ID() = ID
+    override fun getComponent() = button
+
+    override fun install(statusBar: StatusBar) {
+        val directory = project.basePath ?: return
+        polling = scope.launch(Dispatchers.IO) {
+            val cli = OpenCodeCli(Path.of(directory).normalize(), searchPaths(), Commands())
+            while (isActive) {
+                val next = try {
+                    if (!TrustedProjects.isProjectTrusted(project)) throw MonitorFailure(Problem.UNTRUSTED)
+                    Snapshot.Ready(runInterruptible { cli.snapshot() })
+                } catch (failure: MonitorFailure) {
+                    Snapshot.Unavailable(failure.problem)
+                }
+                val interval = withContext(Dispatchers.EDT) {
+                    val changed = next != snapshot
+                    snapshot = next
+                    if (changed) {
+                        button.render(next)
+                        statusBar.updateWidget(ID)
+                        panel?.render(next)
+                    }
+                    panel?.updateTimers()
+                    val active = next is Snapshot.Ready && next.activity.activeRoots > 0
+                    if (active && (button.working || popup != null)) animation.start() else animation.stop()
+                    when {
+                        next is Snapshot.Unavailable -> 10_000L
+                        active || popup != null -> 1_000L
+                        else -> 3_000L
+                    }
+                }
+                // Optional lookups only use the time left before the next status poll.
+                coroutineScope {
+                    val lookup = launch { updateWorktrees(cli, next) }
+                    delay(interval)
+                    lookup.cancel()
+                }
+            }
+        }
+    }
+
+    private suspend fun updateWorktrees(cli: OpenCodeCli, next: Snapshot) {
+        if (next !is Snapshot.Ready) return
+        val updated = runInterruptible { cli.withToolWorktrees(next.activity) }
+        if (updated == next.activity) return
+        withContext(Dispatchers.EDT) {
+            snapshot = Snapshot.Ready(updated)
+            panel?.render(snapshot)
+        }
+    }
+
+    private fun togglePopup() {
+        popup?.let { it.cancel(); return }
+        val content = MonitorPanel(project.name) { resizePopup() }
+        content.render(snapshot)
+        val window = JBPopupFactory.getInstance().createComponentPopupBuilder(content, content)
+            .setProject(project)
+            .setRequestFocus(true)
+            .setCancelOnClickOutside(true)
+            .setCancelKeyEnabled(true)
+            .createPopup()
+        window.setFinalRunnable {
+            popup = null
+            panel = null
+            button.open = false
+        }
+        panel = content
+        popup = window
+        button.open = true
+        val size = content.preferredSize
+        window.show(RelativePoint(button, Point(button.width - size.width, -size.height - px(6))))
+    }
+
+    private fun resizePopup() {
+        val window = popup?.takeIf { it.isVisible && button.isShowing } ?: return
+        val anchor = button.locationOnScreen
+        window.pack(true, true)
+        window.setLocation(Point(anchor.x + button.width - window.size.width, anchor.y - window.size.height - px(6)))
+        window.moveToFitScreen()
+    }
+
+    override fun dispose() {
+        polling?.cancel()
+        animation.stop()
+        popup?.cancel()
+    }
+}

@@ -1,0 +1,35 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Test and build the plugin repository
+        run: >-
+          ./gradlew --no-daemon --console=plain -PreleaseTag="$GITHUB_REF_NAME"
+          test verifyPluginProjectConfiguration verifyPluginStructure buildUpdateRepository
+      - name: Publish the ZIP and catalog together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "OpenCode Monitor $version" \
+            --notes "Установка и обновления через Settings → Plugins → Manage Plugin Repositories: \`$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/updatePlugins.xml\`" \
+            "build/distributions/opencode-monitor-$version.zip" \
+            build/distributions/updatePlugins.xml

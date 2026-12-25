@@ -1,0 +1,10 @@
+<idea-plugin>
+    <id>dev.opencodemonitor</id>
+    <name>OpenCode Monitor</name>
+    <vendor>OpenCode Monitor contributors</vendor>
+    <description>Monitor local OpenCode sessions, subagents and worktrees in the status bar.</description>
+    <depends>com.intellij.modules.platform</depends>
+    <extensions defaultExtensionNs="com.intellij">
+        <statusBarWidgetFactory id="OpenCodeMonitor" implementation="dev.opencodemonitor.MonitorWidgetFactory"/>
+    </extensions>
+</idea-plugin>

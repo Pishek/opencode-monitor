@@ -1,0 +1,84 @@
+package dev.opencodemonitor
+
+import org.junit.jupiter.api.condition.DisabledOnOs
+import org.junit.jupiter.api.condition.OS
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import kotlin.io.path.writeText
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+@DisabledOnOs(OS.WINDOWS)
+class CommandsTest {
+    @Test
+    fun `timeout and nonzero exit do not prevent the next read`() {
+        val commands = Commands(300)
+        assertEquals(Problem.TIMEOUT, assertFailsWith<MonitorFailure> {
+            commands.run(Path.of("/bin/sleep"), "10")
+        }.problem)
+        assertEquals(Problem.COMMAND, assertFailsWith<MonitorFailure> {
+            commands.run(Path.of("/bin/sh"), "-c", "exit 2")
+        }.problem)
+        assertEquals("ok\n", commands.run(Path.of("/bin/echo"), "ok"))
+    }
+
+    @Test
+    fun `a CLI stub and Git worktree metadata produce an active project snapshot`(@TempDir dir: Path) {
+        val git = dir.resolve("git")
+        git.writeText("#!/bin/sh\nprintf 'worktree /project\\0branch refs/heads/main\\0\\0worktree /feature\\0branch refs/heads/feat/task\\0\\0'\n")
+        assertTrue(git.toFile().setExecutable(true))
+        val cli = dir.resolve("opencode")
+        cli.writeText(
+            """
+            |#!/bin/sh
+            |case "${'$'}*" in
+            |  'api get /api/project') echo '[{"id":"a","canonical":"/project"}]' ;;
+            |  'api get /api/session?project=a&archived=false&order=desc&limit=101')
+            |    echo '{"data":[{"projectID":"a","id":"s","time":{"busy":1},"location":{"directory":"/feature"}}]}' ;;
+            |  *) exit 2 ;;
+            |esac
+            """.trimMargin(),
+        )
+        assertTrue(cli.toFile().setExecutable(true))
+        val activity = OpenCodeCli(Path.of("/project"), listOf(dir), Commands()).snapshot()
+        assertEquals(State.WORKING, activity.state)
+        assertEquals("feat/task", activity.worktrees.single { it.directory == activity.roots.single().session.directory }.branch)
+    }
+
+    @Test
+    fun `only local children get assistant lookups and missing history leaves the tree usable`(@TempDir dir: Path) {
+        val git = dir.resolve("git")
+        git.writeText("#!/bin/sh\nprintf 'worktree /project\\0branch refs/heads/main\\0\\0worktree /one\\0detached\\0\\0'\n")
+        assertTrue(git.toFile().setExecutable(true))
+        val cli = dir.resolve("opencode")
+        cli.writeText(
+            """
+            |#!/bin/sh
+            |case "${'$'}3" in
+            |  /api/project) echo '[{"id":"p","canonical":"/project"}]' ;;
+            |  /api/session\?project=*) echo '{"data":[
+            |    {"projectID":"p","id":"root","time":{"busy":1,"idle":2},"location":{"directory":"/project"}},
+            |    {"projectID":"p","id":"a","parentID":"root","time":{"busy":2},"location":{"directory":"/project"}},
+            |    {"projectID":"p","id":"b","parentID":"root","time":{"busy":2},"location":{"directory":"/project"}},
+            |    {"projectID":"p","id":"c","parentID":"root","time":{"busy":2},"location":{"directory":"/other-clone"}}
+            |  ]}' ;;
+            |  '/api/session/a/message?type=assistant&order=desc&limit=5') echo '{"data":[{"type":"assistant",
+            |    "content":[{"type":"tool","name":"shell","time":{"created":3},
+            |    "state":{"status":"completed","input":{"workdir":"/one"}}}]}]}' ;;
+            |  *) exit 2 ;;
+            |esac
+            """.trimMargin(),
+        )
+        assertTrue(cli.toFile().setExecutable(true))
+        val client = OpenCodeCli(Path.of("/project"), listOf(dir), Commands())
+        val base = client.snapshot()
+        assertEquals(2, base.runningChildren)
+        assertEquals(State.WAITING, base.state)
+        val enriched = client.withToolWorktrees(base)
+        assertEquals(setOf("a"), enriched.subagentWorktrees.keys)
+        assertEquals("one", enriched.subagentWorktrees.getValue("a").single().label)
+        assertEquals(enriched, client.snapshot())
+    }
+}
