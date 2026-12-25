@@ -191,6 +191,7 @@ internal class MonitorPanel(
     private val collapsedActive = mutableSetOf<String>()
     private val expandedHistory = mutableSetOf<String>()
     private val timers = mutableMapOf<JLabel, (Long) -> String>()
+    private val historyDetails = mutableListOf<JPanel>()
     var chatIds: Set<String> = emptySet()
         private set
 
@@ -218,6 +219,7 @@ internal class MonitorPanel(
         var reveal: Pair<Component, Component>? = null
         rows.removeAll()
         timers.clear()
+        historyDetails.clear()
         rows.line()
         when (snapshot) {
             Snapshot.Loading -> message(labels.loading)
@@ -262,6 +264,18 @@ internal class MonitorPanel(
 
     fun updateTimers(now: Long = System.currentTimeMillis()) {
         for ((label, format) in timers) label.text = format(now)
+        alignHistoryDetails()
+    }
+
+    private fun alignHistoryDetails() {
+        // Measure the contents so the column can also shrink when minutes turn into hours.
+        val width = historyDetails.maxOfOrNull { it.layout.preferredLayoutSize(it).width } ?: return
+        for (details in historyDetails) {
+            val size = details.preferredSize
+            if (size.width == width) continue
+            details.preferredSize = Dimension(width, size.height)
+            details.revalidate()
+        }
     }
 
     private fun message(text: String, symbol: Symbol? = null) {
@@ -332,12 +346,16 @@ internal class MonitorPanel(
         add(label(symbol = Symbol.RIGHT), BorderLayout.WEST)
         add(sessionTitle(root, label(root.session.title, root.state.symbol)))
         val elapsed = label(color = muted).apply {
+            horizontalAlignment = JLabel.RIGHT
             timers[this] = { now -> labels.finishedAgo(root.lastFinishedAt, now) }
         }
         add(JPanel(BorderLayout(px(12), 0)).apply {
             isOpaque = false
-            if (checkout.branch != null) add(checkoutLabel(checkout, 120, Symbol.FOLDER))
-            add(elapsed, BorderLayout.EAST)
+            if (checkout.branch != null) {
+                add(checkoutLabel(checkout, 120, Symbol.FOLDER), BorderLayout.WEST)
+                historyDetails.add(this)
+            }
+            add(elapsed)
         }, BorderLayout.EAST)
         accessibleContext.accessibleName = listOfNotNull(root.session.title, labels.status(root), checkout.branch).joinToString(", ")
     }

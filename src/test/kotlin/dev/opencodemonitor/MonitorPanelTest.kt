@@ -340,6 +340,45 @@ class MonitorPanelTest {
     }
 
     @Test
+    fun `compact history aligns branches and chat arrows as completion times change`() {
+        SwingUtilities.invokeAndWait {
+            val now = LocalDate.of(2026, 12, 25).atTime(18, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val longBranch = "feature/" + "search-".repeat(12)
+            val worktrees = listOf(longBranch, longBranch, "main", "fix", null).mapIndexed { index, branch ->
+                Worktree(Path.of("/tree-$index"), branch)
+            }
+            val sessions = listOf(7, 49, 59, 120, 780).mapIndexed { index, minutes ->
+                val end = now - minutes * 60_000L
+                Session("$index", null, "Task $index", "build", worktrees[index].directory, end - 5000, end, State.IDLE)
+            }
+            val panel = testPanel()
+            val snapshot = Snapshot.Ready(SessionPage(sessions, false).activity(worktrees))
+            panel.render(snapshot, chatIds = sessions.mapTo(mutableSetOf()) { it.id })
+            fun left(c: Component) = SwingUtilities.convertPoint(c, 0, 0, panel).x
+            for (time in listOf(now, now + 60_000, now + 86_400_000)) {
+                panel.updateTimers(time)
+                panel.layoutRows()
+                val rows = panel.descendants().filterIsInstance<FlatButton>().filterNot { it is ChatButton }
+                val branches = rows.dropLast(1).mapIndexed { index, row ->
+                    row.descendants().filterIsInstance<JLabel>().single { it.text == worktrees[index].branch }
+                }
+                assertEquals(1, branches.map(::left).distinct().size)
+                assertEquals(branches[0].width, branches[1].width)
+                val chats = rows.map { it.descendants().filterIsInstance<ChatButton>().single() }
+                assertEquals(1, chats.dropLast(1).map(::left).distinct().size)
+                assertTrue(left(chats.last()) > left(chats.first()))
+                for ((index, row) in rows.withIndex()) {
+                    val text = Labels().finishedAgo(requireNotNull(sessions[index].ended), time)
+                    val elapsed = row.descendants().filterIsInstance<JLabel>().single { it.text == text }
+                    assertEquals(JLabel.RIGHT, elapsed.horizontalAlignment)
+                    assertEquals(panel.width - px(17), left(elapsed) + elapsed.width)
+                    assertTrue(elapsed.width >= elapsed.preferredSize.width)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `status and live popup preserve collapse and recover from disconnection`() {
         SwingUtilities.invokeAndWait {
             val now = System.currentTimeMillis()
