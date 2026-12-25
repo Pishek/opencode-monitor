@@ -1,6 +1,12 @@
 package dev.opencodemonitor
 
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val russianDate = DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale.ROOT)
 
 internal class Labels(private val russian: Boolean = Locale.getDefault().language == "ru") {
     val loading = if (russian) "Подключение к OpenCode…" else "Connecting to OpenCode…"
@@ -11,6 +17,20 @@ internal class Labels(private val russian: Boolean = Locale.getDefault().languag
     val orphan = if (russian) "Родитель вне выборки" else "Parent outside snapshot"
 
     fun worktreeCount(count: Int) = if (russian) "$count worktree" else "$count worktrees"
+
+    fun finishedAgo(finishedAt: Long, now: Long): String {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.ofInstant(Instant.ofEpochMilli(now), zone)
+        val date = LocalDate.ofInstant(Instant.ofEpochMilli(finishedAt), zone)
+        val minutes = (now - finishedAt) / 60_000
+        return when {
+            date == today.minusDays(1) -> if (russian) "вчера" else "yesterday"
+            date < today -> if (russian) date.format(russianDate) else date.toString()
+            minutes < 1 -> if (russian) "только что" else "just now"
+            minutes < 60 -> if (russian) "$minutes мин назад" else "${minutes}m ago"
+            else -> if (russian) "${minutes / 60} ч назад" else "${minutes / 60}h ago"
+        }
+    }
 
     fun problem(value: Problem) = when (value) {
         Problem.NO_CLI -> if (russian) "OpenCode CLI не найден в PATH" else "OpenCode CLI not found in PATH"

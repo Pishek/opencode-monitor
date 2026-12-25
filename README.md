@@ -4,7 +4,7 @@
 
 <p><img src="docs/images/monitor.png" width="504" alt="Build ждёт двух сабагентов: один тестирует фильтры в ветке test/filters, второй замеряет время ответа в worktree bench. Проверка индексов завершена."></p>
 
-Нажмите **OpenCode** в строке состояния. Сверху видны активные сессии, ниже — пять последних завершённых вместе с сабагентами. После перезапуска IDE виджет заново загружает историю из OpenCode.
+Нажмите **OpenCode** в строке состояния. Сверху раскрыты активные сессии. Ниже видны пять последних завершённых сессий с результатом и временем завершения. Нажмите на строку, чтобы увидеть ветку, длительность и сабагентов. После перезапуска IDE история загружается из OpenCode.
 
 ## Установка
 
@@ -72,7 +72,7 @@ export JAVA_HOME="/Applications/PyCharm.app/Contents/jbr/Contents/Home"
 
 Для GoLand замените `PyCharm.app` на `GoLand.app`. Архив появится в `build/distributions/`. Проверка `verifyPlugin` запускает IntelliJ Plugin Verifier для выбранной IDE.
 
-1. Обновите `version` в `build.gradle.kts`. Для локальной проверки укажите соответствующий тег, например `./gradlew -PreleaseTag=v0.3.0 test verifyPluginStructure buildUpdateRepository`. Каталог `updatePlugins.xml` появится рядом с ZIP.
+1. Обновите `version` в `build.gradle.kts`. Для локальной проверки укажите соответствующий тег, например `./gradlew -PreleaseTag=v0.3.1 test verifyPluginStructure buildUpdateRepository`. Каталог `updatePlugins.xml` появится рядом с ZIP.
 2. Отправьте проверенный коммит в `main`, затем создайте и отправьте тег `vX.Y.Z` на этом коммите. [GitHub Actions](https://github.com/Pishek/opencode-monitor/actions/workflows/release.yml) запускает тесты, проверяет структуру плагина и соответствие тега версии, затем публикует ZIP и каталог в одном релизе.
 3. Проверьте адрес из шага установки: он должен отдавать XML с новой версией и ссылкой на ZIP именно этого релиза. В IDE с предыдущей версией вызовите **Check for Updates**.
 

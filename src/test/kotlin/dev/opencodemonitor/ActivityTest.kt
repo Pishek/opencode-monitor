@@ -1,6 +1,8 @@
 package dev.opencodemonitor
 
 import java.nio.file.Path
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -134,6 +136,25 @@ class ActivityTest {
     fun `cycles and repeated ids are invalid snapshots`() {
         assertFailsWith<MonitorFailure> { snapshot(root.copy(parentId = child.id), child) }
         assertFailsWith<MonitorFailure> { snapshot(root, root) }
+    }
+
+    @Test
+    fun `history labels switch at minute hour and local calendar boundaries`() {
+        val noon = LocalDate.of(2026, 1, 1).atTime(12, 0).atZone(ZoneId.systemDefault())
+        val now = noon.toInstant().toEpochMilli()
+        val ru = Labels(true)
+        val en = Labels(false)
+        assertEquals("только что", ru.finishedAgo(now - 59_999, now))
+        assertEquals("1 мин назад", ru.finishedAgo(now - 60_000, now))
+        assertEquals("59m ago", en.finishedAgo(now - 3_599_999, now))
+        assertEquals("1h ago", en.finishedAgo(now - 3_600_000, now))
+        assertEquals("2 ч назад", ru.finishedAgo(now - 7_200_000, now))
+        val yesterday = noon.minusHours(13).toInstant().toEpochMilli()
+        assertEquals("вчера", ru.finishedAgo(yesterday, now))
+        assertEquals("yesterday", en.finishedAgo(yesterday, now))
+        val older = noon.minusDays(2).toInstant().toEpochMilli()
+        assertEquals("30.12.2025", ru.finishedAgo(older, now))
+        assertEquals("2025-12-30", en.finishedAgo(older, now))
     }
 
     @Test

@@ -22,6 +22,8 @@ import javax.swing.plaf.basic.BasicButtonUI
 
 private val labels = Labels()
 
+private val Task.canExpand: Boolean get() = !active || children.isNotEmpty()
+
 private fun padding(top: Int, left: Int, bottom: Int, right: Int) =
     BorderFactory.createEmptyBorder(px(top), px(left), px(bottom), px(right))
 
@@ -140,8 +142,9 @@ internal class MonitorPanel(projectName: String, private val resize: () -> Unit)
         border = null
         horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
     }
-    private val collapsed = mutableSetOf<String>()
-    private val timers = mutableMapOf<JLabel, Task>()
+    private val collapsedActive = mutableSetOf<String>()
+    private val expandedHistory = mutableSetOf<String>()
+    private val timers = mutableMapOf<JLabel, (Long) -> String>()
 
     init {
         isFocusable = true
@@ -171,6 +174,9 @@ internal class MonitorPanel(projectName: String, private val resize: () -> Unit)
             is Snapshot.Unavailable -> message(labels.problem(snapshot.problem), Symbol.FAILED)
             is Snapshot.Ready -> {
                 val activity = snapshot.activity
+                val (active, history) = activity.roots.partition { it.active }
+                collapsedActive.retainAll(active.mapTo(mutableSetOf()) { it.session.id })
+                expandedHistory.retainAll(history.mapTo(mutableSetOf()) { it.session.id })
                 if (activity.roots.isEmpty()) message(labels.empty)
                 activity.roots.forEachIndexed { index, root ->
                     if (index != 0) rows.line()
@@ -193,9 +199,8 @@ internal class MonitorPanel(projectName: String, private val resize: () -> Unit)
         SwingUtilities.invokeLater { scroll.verticalScrollBar.value = position }
     }
 
-    fun updateTimers() {
-        val now = System.currentTimeMillis()
-        for ((label, task) in timers) label.text = durationText(task.duration(now))
+    fun updateTimers(now: Long = System.currentTimeMillis()) {
+        for ((label, format) in timers) label.text = format(now)
     }
 
     private fun message(text: String, symbol: Symbol? = null) {
@@ -207,18 +212,50 @@ internal class MonitorPanel(projectName: String, private val resize: () -> Unit)
 
     private fun timer(task: Task) = label(color = muted).apply {
         font = Font(Font.MONOSPACED, Font.PLAIN, font.size - 1)
-        timers[this] = task
+        timers[this] = { now -> durationText(task.duration(now)) }
     }
 
     private fun session(root: Task, snapshot: Snapshot.Ready) {
+        val id = root.session.id
+        val expanded = if (root.active) id !in collapsedActive else id in expandedHistory
+        val row = if (!root.active && !expanded) {
+            compactRow(root)
+        } else {
+            detailedRow(root, snapshot.activity, expanded)
+        }
+        row.toolTipText = "${root.session.directory}  ·  ${root.session.title}"
+        if (!root.canExpand) {
+            row.isFocusable = false
+            row.cursor = Cursor.getDefaultCursor()
+            row.isRolloverEnabled = false
+        } else {
+            row.addActionListener {
+                val toggled = if (root.active) collapsedActive else expandedHistory
+                if (id in toggled) toggled.remove(id) else toggled.add(id)
+                render(snapshot)
+            }
+        }
+        rows.add(row)
+        if (expanded) root.children.forEach { child(it, 1, snapshot.activity) }
+    }
+
+    private fun compactRow(root: Task) = FlatButton().apply {
+        border = padding(8, 13, 8, 17)
+        add(label(symbol = Symbol.RIGHT), BorderLayout.WEST)
+        add(label(root.session.title, root.state.symbol))
+        add(label(color = muted).apply {
+            timers[this] = { now -> labels.finishedAgo(root.lastFinishedAt, now) }
+        }, BorderLayout.EAST)
+        accessibleContext.accessibleName = "${root.session.title}, ${labels.status(root)}"
+    }
+
+    private fun detailedRow(root: Task, activity: Activity, expanded: Boolean): FlatButton {
         val session = root.session
-        val expanded = session.id !in collapsed
-        val checkout = snapshot.activity.worktrees.checkout(session.directory)
-            ?: Worktree(session.directory, null)
-        val toggle = FlatButton().apply {
+        val checkout = activity.worktrees.checkout(session.directory) ?: Worktree(session.directory, null)
+        return FlatButton().apply {
             border = padding(13, 13, 12, 17)
             val arrow = if (expanded) Symbol.DOWN else Symbol.RIGHT
-            add(label(symbol = arrow.takeIf { root.children.isNotEmpty() }).apply {
+            add(label(symbol = arrow.takeIf { root.canExpand }).apply {
                 verticalAlignment = JLabel.TOP
                 preferredSize = Dimension(px(16), px(16))
             }, BorderLayout.WEST)
@@ -236,19 +273,8 @@ internal class MonitorPanel(projectName: String, private val resize: () -> Unit)
                 add(timer(root), BorderLayout.EAST)
             }
             add(lines)
-            toolTipText = "${session.directory}  ·  ${session.title}"
             accessibleContext.accessibleName = "${session.title}, ${labels.status(root)}, ${checkout.label}"
-            if (root.children.isEmpty()) {
-                isFocusable = false
-                cursor = Cursor.getDefaultCursor()
-                isRolloverEnabled = false
-            } else addActionListener {
-                if (expanded) collapsed.add(session.id) else collapsed.remove(session.id)
-                render(snapshot)
-            }
         }
-        rows.add(toggle)
-        if (expanded) root.children.forEach { child(it, 1, snapshot.activity) }
     }
 
     private fun child(task: Task, depth: Int, activity: Activity) {

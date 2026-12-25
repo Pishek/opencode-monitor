@@ -3,6 +3,8 @@ package dev.opencodemonitor
 import java.awt.Component
 import java.awt.Container
 import java.nio.file.Path
+import java.time.LocalDate
+import java.time.ZoneId
 import javax.swing.JLabel
 import javax.swing.SwingUtilities
 import kotlin.test.Test
@@ -31,13 +33,72 @@ class MonitorPanelTest {
             }
             val history = Labels().history
             val mixed = render(done, child, live)
-            val expected = listOf("Live", history, "Past", "Checks")
+            val expected = listOf("Live", history, "Past")
             assertEquals(expected, mixed.filter { it in expected })
+            assertFalse("Checks" in mixed)
             assertTrue(button.accessibleContext.accessibleName.contains(Labels().count(1, false)))
             assertTrue(history in render(done, child))
             assertEquals("OpenCode", button.accessibleContext.accessibleName.trim())
             assertFalse(history in render(live))
             assertTrue(Labels().empty in render())
+        }
+    }
+
+    @Test
+    fun `history uses the last child's finish and resets expansion when activity changes`() {
+        SwingUtilities.invokeAndWait {
+            val noon = LocalDate.of(2026, 12, 25).atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val root = Session("1", null, "Build", "build", Path.of("/app"), noon - 122_000, noon - 120_000, State.IDLE)
+            val child = root.copy(id = "2", title = "Checks", parentId = root.id, ended = noon)
+            val panel = MonitorPanel("project") {}
+            fun render(task: Session) {
+                panel.render(Snapshot.Ready(SessionPage(listOf(task, child), false).activity(emptyList())))
+            }
+            fun texts() = panel.descendants().filterIsInstance<JLabel>().map { it.text }
+            fun toggle() = panel.descendants().filterIsInstance<FlatButton>().single().doClick(0)
+            val live = root.copy(started = noon + 1)
+            render(live)
+            assertTrue(child.title in texts())
+            toggle()
+            assertFalse(child.title in texts())
+
+            render(root)
+            val compactHeight = panel.preferredSize.height
+            assertFalse(child.title in texts())
+            panel.updateTimers(noon)
+            assertTrue(Labels().finishedAgo(noon, noon) in texts())
+            panel.updateTimers(noon + 720_000)
+            assertTrue(Labels().finishedAgo(noon, noon + 720_000) in texts())
+            toggle()
+            assertTrue(panel.preferredSize.height > compactHeight)
+            assertTrue(child.title in texts())
+            assertTrue("00:02" in texts())
+            render(root)
+            assertTrue(child.title in texts())
+
+            render(live)
+            assertTrue(child.title in texts())
+            render(root.copy(started = noon + 1, ended = noon + 2000))
+            assertFalse(child.title in texts())
+        }
+    }
+
+    @Test
+    fun `a finished session without children expands to its branch and duration`() {
+        SwingUtilities.invokeAndWait {
+            val root = Session("1", null, "Build", "build", Path.of("/app"), 1000, 4000, State.FAILED)
+            val data = SessionPage(listOf(root), false).activity(listOf(Worktree(root.directory, "main")))
+            val panel = MonitorPanel("project") {}
+            panel.render(Snapshot.Ready(data))
+            fun row() = panel.descendants().filterIsInstance<FlatButton>().single()
+            fun texts() = row().descendants().filterIsInstance<JLabel>().map { it.text }
+            assertTrue(row().accessibleContext.accessibleName.contains(Labels().status(data.roots.single())))
+            assertFalse("main" in texts())
+            row().doClick(0)
+            assertTrue("main" in texts())
+            assertTrue("00:03" in texts())
+            row().doClick(0)
+            assertFalse("00:03" in texts())
         }
     }
 
