@@ -82,7 +82,7 @@ private class MonitorWidget(private val project: Project, private val scope: Cor
             while (isActive) {
                 val next = try {
                     if (!TrustedProjects.isProjectTrusted(project)) throw MonitorFailure(Problem.UNTRUSTED)
-                    Snapshot.Ready(runInterruptible { cli.snapshot() })
+                    Snapshot.Ready(runInterruptible { cli.snapshot(airChat::inactivePrompts) })
                 } catch (failure: MonitorFailure) {
                     Snapshot.Unavailable(failure.problem)
                 }

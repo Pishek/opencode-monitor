@@ -48,6 +48,36 @@ class CommandsTest {
     }
 
     @Test
+    fun `a lost Air turn stops at its last update after restart while a CLI turn keeps running`(@TempDir dir: Path) {
+        val cli = dir.resolve("opencode")
+        cli.writeText(
+            """
+            |#!/bin/sh
+            |case "${'$'}3" in
+            |  /api/project) echo '[{"id":"p","canonical":"/project"}]' ;;
+            |  /api/session\?project=p*) echo '{"data":[
+            |    {"id":"air","projectID":"p","location":{"directory":"/project"},"outcome":"succeeded",
+            |     "time":{"busy":100000,"idle":90000,"updated":147767}},
+            |    {"id":"terminal","projectID":"p","location":{"directory":"/project"},
+            |     "time":{"busy":100000,"updated":147767}}
+            |  ]}' ;;
+            |  *) exit 2 ;;
+            |esac
+            """.trimMargin(),
+        )
+        assertTrue(cli.toFile().setExecutable(true))
+        val client = OpenCodeCli(Path.of("/project"), listOf(dir), Commands())
+        val activity = client.snapshot { mapOf("air" to 99_715L) }
+        assertEquals(1, activity.activeRoots)
+        assertEquals("terminal", activity.roots.first().session.id)
+        val interrupted = activity.roots.last()
+        assertEquals(State.INTERRUPTED, interrupted.state)
+        assertEquals(147_767L, interrupted.lastFinishedAt)
+        assertEquals(47_767L, interrupted.duration(43_300_000L))
+        assertEquals(2, client.snapshot().activeRoots)
+    }
+
+    @Test
     fun `a fresh client restores completed sessions and their children from the project list`(@TempDir dir: Path) {
         val cli = dir.resolve("opencode")
         cli.writeText(
