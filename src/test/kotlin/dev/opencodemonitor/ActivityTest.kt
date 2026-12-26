@@ -16,6 +16,30 @@ class ActivityTest {
     private fun snapshot(vararg rows: Session) = SessionPage(rows.toList(), false).activity(emptyList())
 
     @Test
+    fun `a lost turn with a live child waits until that child finishes`() {
+        val page = SessionPage(listOf(root.copy(updated = 101_000L), child), false)
+        val restored = page.recoverInterrupted(102_000L) { mapOf("a" to 99_000L) }
+        val activity = restored.activity(emptyList())
+        assertEquals(State.WAITING, activity.state)
+        assertEquals(1, activity.runningChildren)
+        assertEquals(3_000L, activity.roots.single().duration(104_000L))
+        assertEquals(State.INTERRUPTED, snapshot(restored.sessions.first(), child.copy(ended = 104_000L)).roots.single().state)
+    }
+
+    @Test
+    fun `a stale Air prompt cannot override a newer turn or updates since IDE startup`() {
+        val old = root.copy(updated = 101_000L)
+        for (prompt in listOf(94_000L, 95_000L, 100_001L)) {
+            val page = SessionPage(listOf(old), false)
+            assertEquals(page, page.recoverInterrupted(102_000L) { mapOf("a" to prompt) })
+        }
+        for (session in listOf(root, root.copy(updated = 102_000L), old.copy(ended = 101_000L), child)) {
+            val page = SessionPage(listOf(session), false)
+            assertEquals(page, page.recoverInterrupted(102_000L) { error("No old busy turns") })
+        }
+    }
+
+    @Test
     fun `Air Monitor Live transitions follow execution timestamps even with a previous outcome`() {
         val waiting = root.copy(ended = 103_527)
         val finished = child.copy(ended = 111_996)

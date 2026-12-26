@@ -6,6 +6,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.lang.management.ManagementFactory
 import java.net.URLEncoder
 import java.nio.file.Path
 
@@ -124,8 +125,9 @@ internal class OpenCodeCli(
     private var nextRefresh = 0L
     private var lastGitCheck = 0L
     private val tracker = SubagentWorktrees()
+    private val ideStarted = ManagementFactory.getRuntimeMXBean().startTime
 
-    fun snapshot(): Activity {
+    fun snapshot(inactiveAirPrompts: () -> Map<String, Long> = { emptyMap() }): Activity {
         val cli = executable("opencode", paths) ?: throw MonitorFailure(Problem.NO_CLI)
         val now = System.currentTimeMillis()
         if (now >= nextRefresh) {
@@ -152,7 +154,8 @@ internal class OpenCodeCli(
             page.copy(sessions = page.sessions.filter { project.contains(it.directory, git) || tracker.recognizes(it) })
         }
         val worktrees = (git + scopes.flatMap { it.registered }).distinctBy { it.gitRoot }
-        return tracker.track(mergePages(local).activity(worktrees), git)
+        val page = mergePages(local).recoverInterrupted(ideStarted, inactiveAirPrompts)
+        return tracker.track(page.activity(worktrees), git)
     }
 
     fun withToolWorktrees(activity: Activity): Activity {

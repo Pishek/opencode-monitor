@@ -58,6 +58,20 @@ internal data class Activity(
 
 internal data class SessionPage(val sessions: List<Session>, val hasMore: Boolean)
 
+internal fun SessionPage.recoverInterrupted(ideStarted: Long, inactiveAirPrompts: () -> Map<String, Long>): SessionPage {
+    val prompts by lazy(LazyThreadSafetyMode.NONE, inactiveAirPrompts)
+    return copy(sessions = sessions.map { session ->
+        val started = session.started ?: return@map session
+        val updated = session.updated ?: return@map session
+        if (!session.busy || updated !in started..<ideStarted) return@map session
+
+        // Тот же чат могли продолжить из терминала после последнего запроса в Air.
+        val prompt = prompts[session.id] ?: return@map session
+        if (prompt <= (session.ended ?: 0L) || prompt > started) return@map session
+        session.copy(ended = updated, lastState = State.INTERRUPTED)
+    })
+}
+
 internal fun SessionPage.activity(worktrees: List<Worktree>): Activity {
     val ids = sessions.mapTo(mutableSetOf()) { it.id }
     val byParent = sessions.groupBy { it.parentId }

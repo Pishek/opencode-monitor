@@ -11,14 +11,32 @@ import kotlin.test.assertTrue
 
 class AirChatTest {
     class Id(val value: String)
+    enum class Activity { READY, PROCESSING, NEEDS_INPUT }
 
     class Row(
         val agentSessionId: Id?,
         val subAgentId: String? = null,
         val archived: Boolean = false,
         private val provider: String = "opencode",
+        val activity: Activity = Activity.READY,
+        val worksInBackground: Boolean = false,
+        val lastUserPromptAtMs: Long? = 90L,
     ) {
         fun `getAgentId-test`() = provider
+        fun getLocalSessionIdentity() = agentSessionId?.value
+    }
+
+    @Test
+    fun `only unambiguous ready Air prompts without a live runtime can confirm an interruption`() {
+        val rows = listOf(
+            Row(Id("ses_lost"), provider = "acp.dynamic.74657374"),
+            Row(Id("live")), Row(Id("active"), activity = Activity.PROCESSING),
+            Row(Id("question"), activity = Activity.NEEDS_INPUT),
+            Row(Id("background"), worksInBackground = true),
+            Row(Id("unknown"), lastUserPromptAtMs = null),
+            Row(Id("duplicate")), Row(Id("duplicate"), activity = Activity.PROCESSING),
+        )
+        assertEquals(mapOf("ses_lost" to 90L), inactiveAirPrompts(rows, setOf("live")))
     }
 
     @Test

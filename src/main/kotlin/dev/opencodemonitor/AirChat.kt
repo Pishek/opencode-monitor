@@ -12,12 +12,24 @@ import java.util.concurrent.CancellationException
 
 private const val AIR_EDITOR = "com.intellij.air.thread.view.AgentThreadViewVirtualFile"
 private const val DISCOVERY = "com.intellij.air.frontend.session.catalog.SessionDiscoveryState"
+private const val RUNTIMES = "com.intellij.air.frontend.session.catalog.AgentSessionLiveRuntimeState"
 private const val NAVIGATION = "com.intellij.air.thread.view.AgentSessionLinkNavigationService"
 private const val OPENED = "com.intellij.air.thread.view.AgentSessionOpenResult\$Opened"
 
 // Air 263 keeps its session modules internal. Never keep their classes or services across popup updates.
 internal class AirChat(private val project: Project) {
     fun availableIds(): Set<String> = targets().keys.toSet()
+
+    fun inactivePrompts(): Map<String, Long> = airOrNull {
+        if (project.isDisposed) return@airOrNull null
+        val loader = airLoader() ?: return@airOrNull null
+        val app = ApplicationManager.getApplication()
+        val type = loader.loadClass(RUNTIMES)
+        val state = app.getServiceIfCreated(type) ?: return@airOrNull null
+        val runtimes = type.getMethod("getRuntimes").invoke(state) as StateFlow<*>
+        val live = runtimes.value as? Map<*, *> ?: return@airOrNull null
+        inactiveAirPrompts(catalogRows(loader), live.keys)
+    }.orEmpty()
 
     suspend fun open(sessionId: String): Boolean {
         val open = targets()[sessionId] ?: return false
@@ -40,19 +52,26 @@ internal class AirChat(private val project: Project) {
         }
     }
 
-    private fun catalogChats(): Map<String, suspend () -> Boolean> {
-        val action = ActionManager.getInstance().getAction("AgentThreads.OpenThreadByRef") ?: return emptyMap()
-        val loader = action.javaClass.classLoader
+    private fun airLoader() = ActionManager.getInstance().getAction("AgentThreads.OpenThreadByRef")?.javaClass?.classLoader
+
+    private fun catalogRows(loader: ClassLoader): List<Any> {
         val app = ApplicationManager.getApplication()
         val discovery = loader.loadClass(DISCOVERY)
-        val state = app.getServiceIfCreated(discovery) ?: return emptyMap()
+        val state = app.getServiceIfCreated(discovery) ?: return emptyList()
         val sessions = discovery.getMethod("getSessions").invoke(state) as StateFlow<*>
-        val snapshot = sessions.value ?: return emptyMap()
+        val snapshot = sessions.value ?: return emptyList()
         val rows = snapshot.call("allSessions") as Sequence<*>
+        return rows.filterNotNull().toList()
+    }
+
+    private fun catalogChats(): Map<String, suspend () -> Boolean> {
+        val loader = airLoader() ?: return emptyMap()
+        val rows = catalogRows(loader)
+        if (rows.isEmpty()) return emptyMap()
         val navigation = loader.loadClass(NAVIGATION)
         val open = navigation.methods.single { it.name == "openSession" && it.parameterCount == 3 }
-        val service = app.getService(navigation) ?: return emptyMap()
-        return chatTargets(rows.filterNotNull().toList(), editor = false) { row ->
+        val service = ApplicationManager.getApplication().getService(navigation) ?: return emptyMap()
+        return chatTargets(rows, editor = false) { row ->
             val result = open.invoke(service, row.call("getLocalSessionIdentity"), row.call("getWorkspaceId"), project)
             result?.javaClass?.name == OPENED
         }
@@ -61,15 +80,28 @@ internal class AirChat(private val project: Project) {
 
 private fun Any.call(method: String): Any? = javaClass.getMethod(method).invoke(this)
 
+internal fun inactiveAirPrompts(rows: List<Any>, live: Set<*>): Map<String, Long> = buildMap {
+    for ((id, row) in chatRows(rows, editor = false)) {
+        if ((row.call("getActivity") as? Enum<*>)?.name != "READY") continue
+        if (row.call("getWorksInBackground") != false) continue
+        val identity = row.call("getLocalSessionIdentity") ?: continue
+        if (identity in live) continue
+        val prompt = row.call("getLastUserPromptAtMs") as? Long ?: continue
+        put(id, prompt)
+    }
+}
+
 internal fun <T : Any> chatTargets(
     rows: List<T>,
     editor: Boolean,
     open: suspend (T) -> Boolean,
-): Map<String, suspend () -> Boolean> {
+): Map<String, suspend () -> Boolean> = chatRows(rows, editor).mapValues { (_, row) -> suspend { open(row) } }
+
+private fun <T : Any> chatRows(rows: List<T>, editor: Boolean): Map<String, T> {
     val type = rows.firstOrNull()?.javaClass ?: return emptyMap()
     // Kotlin mangles the getter of Air's AgentId value class differently for nullable IDs.
     val agentId = type.methods.single { it.name.startsWith("getAgentId-") && it.parameterCount == 0 }
-    val targets = mutableMapOf<String, suspend () -> Boolean>()
+    val targets = mutableMapOf<String, T>()
     val ambiguous = mutableSetOf<String>()
     for (row in rows) {
         val provider = agentId.invoke(row) as? String ?: continue
@@ -80,7 +112,7 @@ internal fun <T : Any> chatTargets(
         val child = if (editor) row.call("getSubAgentId") else null
         val id = (child ?: row.call("getAgentSessionId")?.call("getValue")) as? String ?: continue
         if (id.isBlank() || (provider != "opencode" && !id.startsWith("ses_"))) continue
-        if (targets.put(id) { open(row) } != null) ambiguous.add(id)
+        if (targets.put(id, row) != null) ambiguous.add(id)
     }
     return targets - ambiguous
 }
