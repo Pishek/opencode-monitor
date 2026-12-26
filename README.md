@@ -76,9 +76,11 @@ export JAVA_HOME="/Applications/PyCharm.app/Contents/jbr/Contents/Home"
 
 Для GoLand замените `PyCharm.app` на `GoLand.app`. Архив появится в `build/distributions/`. Проверка `verifyPlugin` запускает IntelliJ Plugin Verifier для выбранной IDE.
 
-1. Обновите `version` в `build.gradle.kts`. Для локальной проверки укажите соответствующий тег, например `./gradlew -PreleaseTag=v0.3.4 test verifyPluginStructure buildUpdateRepository`. Каталог `updatePlugins.xml` появится рядом с ZIP.
-2. Отправьте проверенный коммит в `main`, затем создайте и отправьте тег `vX.Y.Z` на этом коммите. [GitHub Actions](https://github.com/Pishek/opencode-monitor/actions/workflows/release.yml) запускает тесты, проверяет структуру плагина и соответствие тега версии, затем публикует ZIP и каталог в одном релизе.
-3. Проверьте адрес из шага установки: он должен отдавать XML с новой версией и ссылкой на ZIP именно этого релиза. В IDE с предыдущей версией вызовите **Check for Updates**.
+[GitHub Actions](https://github.com/Pishek/opencode-monitor/actions/workflows/release.yml) проверяет PR в `main` без публикации. Каждый push в `main`, включая слияние PR, запускает выпуск. CI увеличивает patch-версию (например, с `0.3.4` до `0.3.5`), запускает тесты и проверяет сборку. Затем создаёт тег на проверенном коммите и публикует ZIP и `updatePlugins.xml` в одном релизе. Вручную менять версию и отправлять тег не нужно.
+
+Дождитесь успешного завершения **publish** и вызовите **Check for Updates** в IDE с подключённым каталогом. При сбое откройте запуск в Actions и выберите **Re-run all jobs**. Если коммит уже вошёл в релиз, повторный запуск пропустит публикацию.
+
+Локальная сборка получает версию `0.0.0-dev`. Чтобы собрать ZIP и каталог для конкретной версии без публикации, укажите тег: `./gradlew -PreleaseTag=v0.3.5 test verifyPluginStructure buildUpdateRepository`.
 
 </details>
 

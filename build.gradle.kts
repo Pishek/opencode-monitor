@@ -10,7 +10,11 @@ plugins {
 }
 
 group = "dev.opencodemonitor"
-version = "0.3.4"
+val releaseTag = providers.gradleProperty("releaseTag")
+version = releaseTag.map { tag ->
+    require(tag.matches(Regex("""v[0-9]+\.[0-9]+\.[0-9]+"""))) { "Expected a release tag like v1.2.3, got $tag" }
+    tag.removePrefix("v")
+}.getOrElse("0.0.0-dev")
 
 repositories {
     mavenCentral()
@@ -56,22 +60,22 @@ tasks.register("buildUpdateRepository") {
     val archive = tasks.buildPlugin.flatMap { it.archiveFile }
     val descriptor = tasks.patchPluginXml.flatMap { it.outputFile }
     val repository = providers.environmentVariable("GITHUB_REPOSITORY").orElse("Pishek/opencode-monitor")
-    val tag = providers.gradleProperty("releaseTag")
     val catalog = layout.buildDirectory.file("distributions/updatePlugins.xml")
     inputs.files(archive, descriptor)
     inputs.property("repository", repository)
-    inputs.property("releaseTag", tag)
+    inputs.property("releaseTag", releaseTag)
     outputs.file(catalog)
 
     doLast {
         val xml = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(descriptor.get().asFile)
         val source = xml.documentElement
         val version = source.getElementsByTagName("version").item(0).textContent
-        require(tag.get() == "v$version") {
-            "Release tag ${tag.get()} does not match plugin version $version (expected v$version)"
+        val tag = releaseTag.get()
+        require(tag == "v$version") {
+            "Release tag $tag does not match plugin version $version (expected v$version)"
         }
 
-        val download = "https://github.com/${repository.get()}/releases/download/${tag.get()}"
+        val download = "https://github.com/${repository.get()}/releases/download/$tag"
         val plugins = xml.createElement("plugins")
         val plugin = xml.createElement("plugin")
         plugins.appendChild(plugin)
