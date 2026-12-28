@@ -87,9 +87,9 @@ internal enum class Symbol(val tint: Color) {
                 g.drawLine(9, 5, 13, 5)
             }
             OPEN_CHAT -> {
-                g.drawLine(4, 12, 12, 4)
-                g.drawLine(5, 4, 12, 4)
-                g.drawLine(12, 4, 12, 11)
+                g.drawLine(3, 13, 13, 3)
+                g.drawLine(4, 3, 13, 3)
+                g.drawLine(13, 3, 13, 12)
             }
             DOWN, UP, RIGHT -> {
                 if (this == UP) g.rotate(Math.PI, 8.0, 8.0)

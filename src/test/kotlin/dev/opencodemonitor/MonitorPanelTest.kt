@@ -52,6 +52,33 @@ class MonitorPanelTest {
     private fun Component.mouse(event: Int) = dispatchEvent(MouseEvent(this, event, 0, 0, 1, 1, 0, false))
 
     @Test
+    fun `session actions keep separate full size targets in compact expanded and child rows`() {
+        SwingUtilities.invokeAndWait {
+            val root = Session("main", null, "Long title ".repeat(10), "build", Path.of("/app"), 1, 3, State.IDLE)
+            val child = root.copy(id = "agent", parentId = root.id)
+            val activity = SessionPage(listOf(root, child), false).activity(listOf(Worktree(root.directory, "main")))
+            val panel = testPanel()
+            panel.render(Snapshot.Ready(activity), chatIds = setOf(root.id))
+            fun checkActions(expected: Int) {
+                panel.layoutRows()
+                val actions = panel.descendants().filterIsInstance<SessionAction>()
+                assertEquals(expected, actions.size)
+                for (button in actions) {
+                    assertEquals(px(24), button.width, button.symbol.name)
+                    assertTrue(button.height >= px(20), "${button.symbol}: ${button.size}")
+                    assertTrue(button.x + button.width <= button.parent.width)
+                }
+                val usage = panel.actions(Symbol.USAGE).first()
+                val chat = panel.actions(Symbol.OPEN_CHAT).single()
+                assertTrue(usage.x + usage.width <= chat.x)
+            }
+            checkActions(2)
+            panel.sessionRows().single().doClick(0)
+            checkActions(3)
+        }
+    }
+
+    @Test
     fun `usage actions work for collapsed history and children without an Air chat`() {
         SwingUtilities.invokeAndWait {
             val root = Session("main", null, "Duplicate", "build", Path.of("/app"), 1, 3, State.IDLE)

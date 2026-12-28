@@ -8,6 +8,7 @@ import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.Font
 import java.awt.Graphics
+import java.awt.GridLayout
 import java.awt.Insets
 import java.awt.Rectangle
 import java.awt.event.MouseAdapter
@@ -143,11 +144,11 @@ internal class MonitorButton(onClick: () -> Unit) : FlatButton() {
 
 internal class SessionAction(val symbol: Symbol, tooltip: String, title: String, onClick: () -> Unit) : FlatButton() {
     var rowHovered = false
-    private val normal = symbol.icon()
-    private val highlighted = symbol.icon(color = chatArrowHover)
+    private val normal = symbol.icon(18)
+    private val highlighted = symbol.icon(18, chatArrowHover)
 
     init {
-        preferredSize = Dimension(px(22), px(16))
+        preferredSize = Dimension(px(24), px(20))
         toolTipText = tooltip
         getAccessibleContext().accessibleName = "$tooltip: $title"
         addActionListener { onClick() }
@@ -331,9 +332,9 @@ internal class MonitorPanel(
         return JPanel(BorderLayout(px(4), 0)).apply {
             isOpaque = false
             add(title)
-            add(JPanel().apply {
+            // BoxLayout caps custom-painted buttons at the empty JButton's maximum size.
+            add(JPanel(GridLayout(1, 0)).apply {
                 isOpaque = false
-                layout = BoxLayout(this, BoxLayout.X_AXIS)
                 actions.forEach {
                     it.addMouseListener(listener)
                     add(it)
