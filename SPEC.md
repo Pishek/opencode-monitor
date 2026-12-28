@@ -94,7 +94,7 @@ opencode api get "/api/experimental/session/${SESSION_ID}/context/usage?topItems
 
 | Вкладка | Данные [API OpenCode](https://opencode.ai/docs/build/api) и границы расчёта |
 |---|---|
-| Контекст | `window.measured`, `limit`, `compactionTrigger` — измеренный объём, лимит и порог сжатия. При неизвестном лимите не показывать процент. `estimatedTotal` и `buckets` — отдельная оценка. В `items` объединять одинаковые подписи, показывать число записей за пределами выборки. |
+| Контекст | `window.measured`, `limit`, `compactionTrigger` — измеренный объём, лимит и порог сжатия. При `limit = 0` явно указать, что лимит неизвестен, скрыть процент и шкалу заполнения. Всегда показывать число сжатий `compactionCount`, включая ноль. `estimatedTotal` и `buckets` — отдельная оценка. В `items` объединять одинаковые подписи, показывать число записей за пределами выборки. |
 | Сессия | `tokens.input`, `output`, `reasoning`, `cache.read`, `cache.write` из первого ответа за всё время, без суммирования с дочерними сессиями. |
 | История | `steps` из второго ответа в порядке OpenCode. `prompt` — размер контекста на шаге, `delta` — изменение со знаком, `label` — основное действие. При `compactionCount > 0` история начинается с последнего сжатия. |
 

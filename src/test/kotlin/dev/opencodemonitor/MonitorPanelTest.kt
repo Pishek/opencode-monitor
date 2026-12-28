@@ -33,6 +33,11 @@ class MonitorPanelTest {
 
     private fun MonitorPanel.sessionRows() = descendants().filterIsInstance<FlatButton>().filterNot { it is SessionAction }
 
+    private fun Component.valueFor(name: String): String {
+        val label = descendants().filterIsInstance<JLabel>().single { it.text == name }
+        return label.parent.components.filterIsInstance<JLabel>().single { it !== label }.text
+    }
+
     private fun MonitorPanel.layoutRows() {
         size = preferredSize
         descendants().filterIsInstance<Container>().forEach { it.doLayout() }
@@ -133,6 +138,9 @@ class MonitorPanelTest {
                 it.accessibleContext.accessibleName.startsWith(name)
             }
             assertTrue(texts().any { "63 / 100" in it.text })
+            assertEquals("1", usage.valueFor(labels.compactions))
+            assertEquals("85", usage.valueFor(labels.trigger))
+            assertFalse(texts().any { it.text == labels.unknownLimit })
             assertTrue(texts().none { it.text == labels.catalog })
             val category = button("Skills")
             category.doClick(0)
@@ -176,10 +184,30 @@ class MonitorPanelTest {
             usage.sessionError(Problem.INVALID_RESPONSE)
             usage.context(ContextUsage(0, 0, null, 0, 0, emptyList(), emptyList()))
             val texts = usage.descendants().filterIsInstance<JLabel>().map { it.text }
-            assertTrue("0 / —" in texts)
+            assertEquals("0", usage.valueFor(Labels().occupancy))
+            assertEquals("0", usage.valueFor(Labels().compactions))
+            assertEquals(Labels().unknownLimit, usage.valueFor(Labels().contextLimit))
             assertTrue(Labels().noSteps in texts)
             assertTrue(Labels().problem(Problem.INVALID_RESPONSE) in texts)
             assertFalse(texts.any { "%" in it })
+        }
+    }
+
+    @Test
+    fun `session with unknown limit still shows measured tokens and all compactions`() {
+        SwingUtilities.invokeAndWait {
+            val labels = Labels()
+            val usage = UsagePanel("Coordinator", {}, {})
+            val data = ContextUsage(104_664, 0, null, 3, 100_000, emptyList(), listOf(UsageStep(104_664, 10, "read")))
+            usage.context(data)
+            assertEquals("%,d".format(data.measured), usage.valueFor(labels.occupancy))
+            assertEquals(labels.unknownLimit, usage.valueFor(labels.contextLimit))
+            assertEquals("3", usage.valueFor(labels.compactions))
+            assertFalse(usage.descendants().filterIsInstance<JLabel>().any { it.text == labels.trigger })
+            usage.context(data.copy(compactions = 4, limit = 272_000, compactionTrigger = 231_200))
+            assertEquals("4", usage.valueFor(labels.compactions))
+            assertTrue("%" in usage.valueFor(labels.occupancy))
+            assertFalse(usage.descendants().filterIsInstance<JLabel>().any { it.text == labels.unknownLimit })
         }
     }
 

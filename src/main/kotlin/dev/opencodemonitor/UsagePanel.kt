@@ -127,17 +127,18 @@ internal class UsagePanel(title: String, back: () -> Unit, refresh: (UsagePanel)
     }
 
     fun context(data: ContextUsage) {
-        val size = if (data.limit > 0) {
-            val percentage = "%.1f%%".format(100.0 * data.measured / data.limit)
-            "${data.measured.tokens()} / ${data.limit.tokens()} ($percentage)"
-        } else {
-            "${data.measured.tokens()} / —"
-        }
-        val summary = JPanel(BorderLayout(0, px(3))).apply {
+        val summary = Rows().apply {
             border = padding(6, 16, 5, 16)
-            add(pair(labels.occupancy, size), BorderLayout.NORTH)
-            if (data.limit > 0) add(TokenBar(data.measured, data.limit))
-            data.compactionTrigger?.let { add(pair(labels.trigger, it.tokens(), muted), BorderLayout.SOUTH) }
+            if (data.limit > 0) {
+                val percentage = "%.1f%%".format(100.0 * data.measured / data.limit)
+                row(pair(labels.occupancy, "${data.measured.tokens()} / ${data.limit.tokens()} ($percentage)"))
+                row(TokenBar(data.measured, data.limit))
+            } else {
+                row(pair(labels.occupancy, data.measured.tokens()))
+                row(pair(labels.contextLimit, labels.unknownLimit, muted))
+            }
+            data.compactionTrigger?.let { row(pair(labels.trigger, it.tokens(), muted)) }
+            row(pair(labels.compactions, data.compactions.tokens(), muted))
         }
         val categories = Rows().apply {
             border = padding(0, 10, 10, 10)
