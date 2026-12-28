@@ -13,6 +13,7 @@ import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JScrollPane
 import javax.swing.JTabbedPane
+import javax.swing.JTextArea
 import javax.swing.SwingUtilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -123,7 +124,7 @@ class MonitorPanelTest {
             var refreshed = false
             val usage = UsagePanel(root.title, { panel.showUsage(null) }, { refreshed = true })
             panel.showUsage(usage)
-            usage.loading()
+            usage.loading { error("Tool timings are collapsed") }
             panel.render(snapshot, chatIds = setOf(child.id))
             val tabs = panel.descendants().filterIsInstance<JTabbedPane>().single()
             assertEquals(listOf(labels.contextTab, labels.sessionTab, labels.historyTab), (0..2).map(tabs::getTitleAt))
@@ -190,6 +191,66 @@ class MonitorPanelTest {
             assertTrue(Labels().noSteps in texts)
             assertTrue(Labels().problem(Problem.INVALID_RESPONSE) in texts)
             assertFalse(texts.any { "%" in it })
+        }
+    }
+
+    @Test
+    fun `tool timings load on demand and a tool opens its own selectable list of calls`() {
+        SwingUtilities.invokeAndWait {
+            val labels = Labels()
+            val panel = testPanel()
+            val usage = UsagePanel("Coordinator", {}, {})
+            panel.showUsage(usage)
+            var requests = 0
+            usage.loading { requests++ }
+            usage.session(SessionTokens(500, 300, 100, 0, 0))
+            val tabs = usage.descendants().filterIsInstance<JTabbedPane>().single()
+            tabs.selectedIndex = 1
+            fun button(name: String) = usage.descendants().filterIsInstance<FlatButton>().single {
+                it.accessibleContext.accessibleName.startsWith(name)
+            }
+            fun texts() = usage.descendants().filterIsInstance<JLabel>().map { it.text }
+            assertEquals(0, requests)
+            button(labels.toolTimings).doClick(0)
+            assertEquals(1, requests)
+            assertTrue(labels.loadingTools in texts())
+            val command = "<html>go test ./...\n" + "long command ".repeat(50)
+            val calls = listOf(ToolCall("shell", command, 129_000, false), ToolCall("shell", "exit 1", 341, true))
+            usage.timings(listOf(ToolTiming("shell", calls)))
+            panel.layoutRows()
+            assertTrue(button("shell").height > 0)
+            assertTrue(labels.calls(2) in texts())
+            assertTrue(labels.toolDuration(129_341) in texts())
+            button("shell").doClick(0)
+            panel.layoutRows()
+            val list = usage.descendants().filterIsInstance<JList<*>>().single()
+            val detail = usage.descendants().filterIsInstance<JTextArea>().single()
+            assertTrue(list.height > 0 && detail.height > 0)
+            assertEquals(command, detail.text)
+            assertFalse(detail.isEditable)
+            panel.paintedImage()
+            list.selectedIndex = 1
+            assertEquals("exit 1", detail.text)
+            button(labels.backToTools).doClick(0)
+            assertEquals(1, tabs.selectedIndex)
+            assertEquals("500", usage.valueFor(labels.input))
+            repeat(2) { button(labels.toolTimings).doClick(0) }
+            assertEquals(1, requests)
+            usage.loading { requests++ }
+            assertEquals(2, requests)
+            assertFalse("shell" in texts())
+            usage.session(SessionTokens(700, 300, 100, 0, 0))
+            usage.timingsError(Problem.TIMEOUT)
+            assertTrue(labels.problem(Problem.TIMEOUT) in texts())
+            assertEquals("700", usage.valueFor(labels.input))
+            button(labels.toolTimings).doClick(0)
+            usage.loading { requests++ }
+            assertEquals(2, requests)
+            usage.sessionError(Problem.COMMAND)
+            button(labels.toolTimings).doClick(0)
+            usage.timings(emptyList())
+            assertTrue(labels.noTimings in texts())
+            assertTrue(labels.problem(Problem.COMMAND) in texts())
         }
     }
 

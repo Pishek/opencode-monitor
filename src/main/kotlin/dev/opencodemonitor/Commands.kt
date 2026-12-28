@@ -8,7 +8,7 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
-internal enum class Problem { NO_CLI, COMMAND, TIMEOUT, INVALID_RESPONSE, UNTRUSTED }
+internal enum class Problem { NO_CLI, COMMAND, TIMEOUT, INVALID_RESPONSE, RESPONSE_TOO_LARGE, UNTRUSTED }
 
 internal class MonitorFailure(val problem: Problem) : Exception(problem.name)
 
@@ -35,7 +35,7 @@ internal class Commands(private val timeoutMillis: Long = 5_000) {
             process.outputStream.close()
             Thread.startVirtualThread(output)
             val bytes = output.get(timeoutMillis, TimeUnit.MILLISECONDS)
-            if (bytes.size > limit) throw MonitorFailure(Problem.INVALID_RESPONSE)
+            if (bytes.size > limit) throw MonitorFailure(Problem.RESPONSE_TOO_LARGE)
             if (!process.waitFor(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) {
                 throw MonitorFailure(Problem.TIMEOUT)
             }

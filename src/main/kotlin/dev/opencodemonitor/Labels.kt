@@ -1,5 +1,6 @@
 package dev.opencodemonitor
 
+import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -37,7 +38,35 @@ internal class Labels(private val russian: Boolean = Locale.getDefault().languag
     val output = if (russian) "Выходные" else "Output"
     val cacheRead = if (russian) "Чтение из кеша" else "Cache read"
     val cacheWrite = if (russian) "Запись в кеш" else "Cache write"
+    val toolTimings = if (russian) "Время работы инструментов" else "Tool execution time"
+    val loadingTools = if (russian) "Загружаю вызовы…" else "Loading tool calls…"
+    val noTimings = if (russian) "Нет завершённых вызовов с замером времени" else "No completed calls with timing data"
+    val parallelCalls = if (russian) "Время параллельных вызовов суммируется" else "Parallel calls are timed separately and added up"
+    val skillLoading = if (russian) "skill · загрузка инструкций" else "skill · loading instructions"
+    val backToTools = if (russian) "К списку инструментов" else "Back to tools"
+    val failedCall = if (russian) "Ошибка" else "Failed"
     fun omitted(n: Long) = if (russian) "Ещё $n записей за пределами выборки" else "$n more entries outside the sample"
+
+    fun calls(n: Int): String {
+        if (!russian) return if (n == 1) "1 call" else "$n calls"
+        return when {
+            n % 100 in 11..14 -> "$n вызовов"
+            n % 10 == 1 -> "$n вызов"
+            n % 10 in 2..4 -> "$n вызова"
+            else -> "$n вызовов"
+        }
+    }
+
+    fun toolDuration(millis: Long): String {
+        if (millis < 1_000) return if (russian) "$millis мс" else "$millis ms"
+        if (millis < 60_000) {
+            val seconds = BigDecimal.valueOf(millis, 3).stripTrailingZeros().toPlainString()
+            return if (russian) "${seconds.replace('.', ',')} с" else "$seconds s"
+        }
+        val minutes = millis / 60_000
+        val seconds = millis / 1_000 % 60
+        return if (russian) "$minutes мин $seconds с" else "${minutes}m ${seconds}s"
+    }
 
     fun category(id: String) = when (id) {
         "codemode" -> "Code Mode"
@@ -82,6 +111,7 @@ internal class Labels(private val russian: Boolean = Locale.getDefault().languag
         Problem.COMMAND -> if (russian) "Не удалось выполнить opencode api get" else "Could not run opencode api get"
         Problem.TIMEOUT -> if (russian) "OpenCode не ответил за 5 секунд" else "OpenCode did not respond within 5 seconds"
         Problem.INVALID_RESPONSE -> if (russian) "Не удалось прочитать ответ OpenCode" else "Could not read the OpenCode response"
+        Problem.RESPONSE_TOO_LARGE -> if (russian) "Ответ OpenCode превышает 2 МиБ" else "OpenCode response exceeds 2 MiB"
         Problem.UNTRUSTED -> if (russian) "Мониторинг отключён в безопасном режиме" else "Monitoring is disabled in Safe Mode"
     }
 

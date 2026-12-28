@@ -172,6 +172,33 @@ internal class OpenCodeCli(
         return parseContextUsage(get(path), id)
     }
 
+    fun toolTimings(id: String): List<ToolTiming> {
+        val path = "/api/session/${URLEncoder.encode(id, Charsets.UTF_8)}/message?type=assistant"
+        val cursors = mutableSetOf<String>()
+        val calls = mutableListOf<ToolCall>()
+        var position = "order=desc"
+        var limit = 25
+        while (true) {
+            if (Thread.interrupted()) throw InterruptedException()
+            val json = try {
+                get("$path&$position&limit=$limit")
+            } catch (failure: MonitorFailure) {
+                // OpenCode includes tool output, so even a short page can exceed the CLI response limit.
+                if (failure.problem != Problem.RESPONSE_TOO_LARGE || limit == 1) throw failure
+                limit /= 2
+                continue
+            }
+            val page = parseToolPage(json)
+            calls.addAll(page.calls)
+            val next = page.next ?: break
+            if (!cursors.add(next)) throw MonitorFailure(Problem.INVALID_RESPONSE)
+            position = "cursor=${URLEncoder.encode(next, Charsets.UTF_8)}"
+        }
+        return calls.groupBy { it.name }.map { (name, group) ->
+            ToolTiming(name, group.sortedByDescending { it.millis })
+        }.sortedByDescending { it.totalMillis }
+    }
+
     private fun get(path: String): String {
         val cli = executable("opencode", paths) ?: throw MonitorFailure(Problem.NO_CLI)
         return commands.run(cli, "api", "get", path)

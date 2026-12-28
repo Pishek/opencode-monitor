@@ -11,6 +11,7 @@ import com.intellij.openapi.wm.StatusBarWidgetFactory
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.util.EnvironmentUtil
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -159,8 +160,11 @@ private class MonitorWidget(private val project: Project, private val scope: Cor
 
     private fun loadUsage(id: String, view: UsagePanel) {
         usageJob?.cancel()
-        view.loading()
         usageJob = scope.launch(Dispatchers.EDT) {
+            val timings = launch(start = CoroutineStart.LAZY) {
+                query({ cli.toolTimings(id) }, view::timings, view::timingsError)
+            }
+            view.loading { timings.start() }
             launch { query({ cli.contextUsage(id) }, view::context, view::contextError) }
             launch { query({ cli.sessionTokens(id) }, view::session, view::sessionError) }
         }

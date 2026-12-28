@@ -26,7 +26,7 @@ private val accent = Symbol.RUNNING.tint
 
 private fun Long.tokens() = "%,d".format(this)
 
-private fun scroll(view: JComponent) = JScrollPane(view).apply {
+internal fun scroll(view: JComponent) = JScrollPane(view).apply {
     border = null
     horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
 }
@@ -65,6 +65,29 @@ internal class UsagePanel(title: String, back: () -> Unit, refresh: (UsagePanel)
     private val session = JPanel(BorderLayout())
     private val history = JPanel(BorderLayout())
     private val expanded = mutableSetOf<String>()
+    private val tokenSummary = JPanel(BorderLayout()).apply { alignmentX = LEFT_ALIGNMENT }
+    private val timingDetails = JPanel(BorderLayout()).apply {
+        alignmentX = LEFT_ALIGNMENT
+        isVisible = false
+    }
+    private var loadTimings: (() -> Unit)? = null
+    private val sessionOverview = scroll(Rows().apply {
+        border = padding(12, 16, 12, 16)
+        row(label(labels.thisSession, color = muted).apply { border = padding(0, 0, 10, 0) })
+        add(tokenSummary)
+        val heading = label(labels.toolTimings, Symbol.RIGHT)
+        row(FlatButton().apply {
+            border = padding(8, 0, 8, 0)
+            accessibleContext.accessibleName = labels.toolTimings
+            add(heading)
+            addActionListener {
+                timingDetails.isVisible = !timingDetails.isVisible
+                heading.icon = (if (timingDetails.isVisible) Symbol.DOWN else Symbol.RIGHT).icon()
+                if (timingDetails.isVisible) requestTimings()
+            }
+        })
+        add(timingDetails)
+    })
 
     init {
         isFocusable = true
@@ -79,6 +102,7 @@ internal class UsagePanel(title: String, back: () -> Unit, refresh: (UsagePanel)
             add(action(Symbol.REFRESH, labels.refresh) { refresh(this@UsagePanel) }, BorderLayout.EAST)
         }
         add(header, BorderLayout.NORTH)
+        session.add(sessionOverview)
         add(JTabbedPane().apply {
             addTab(labels.contextTab, context)
             addTab(labels.sessionTab, session)
@@ -103,8 +127,33 @@ internal class UsagePanel(title: String, back: () -> Unit, refresh: (UsagePanel)
 
     private fun message(text: String) = label(text, color = muted).apply { horizontalAlignment = JLabel.CENTER }
 
-    fun loading() {
-        for (page in listOf(context, session, history)) page.display(message(labels.loading))
+    fun loading(loadTimings: () -> Unit) {
+        for (page in listOf(context, tokenSummary, history)) page.display(message(labels.loading))
+        session.display(sessionOverview)
+        this.loadTimings = loadTimings
+        timingDetails.removeAll()
+        if (timingDetails.isVisible) requestTimings()
+    }
+
+    private fun requestTimings() {
+        val request = loadTimings ?: return
+        loadTimings = null
+        timingDetails.display(message(labels.loadingTools))
+        request()
+    }
+
+    fun timingsError(problem: Problem) = timingDetails.display(message(labels.problem(problem)))
+
+    fun timings(tools: List<ToolTiming>) {
+        if (tools.isEmpty()) return timingDetails.display(message(labels.noTimings))
+        timingDetails.display(Rows().apply {
+            row(label(labels.parallelCalls, color = muted).apply { border = padding(0, 0, 5, 0) })
+            for (tool in tools) {
+                row(toolButton(tool, Symbol.RIGHT) {
+                    session.display(toolCallsView(tool) { session.display(sessionOverview) })
+                })
+            }
+        })
     }
 
     fun contextError(problem: Problem) {
@@ -112,18 +161,16 @@ internal class UsagePanel(title: String, back: () -> Unit, refresh: (UsagePanel)
         history.display(message(labels.problem(problem)))
     }
 
-    fun sessionError(problem: Problem) = session.display(message(labels.problem(problem)))
+    fun sessionError(problem: Problem) = tokenSummary.display(message(labels.problem(problem)))
 
     fun session(tokens: SessionTokens) {
-        session.display(scroll(Rows().apply {
-            border = padding(12, 16, 12, 16)
-            row(label(labels.thisSession, color = muted).apply { border = padding(0, 0, 10, 0) })
+        tokenSummary.display(Rows().apply {
             row(pair(labels.input, tokens.input.tokens()))
             row(pair(labels.output, tokens.output.tokens()))
             row(pair("Reasoning", tokens.reasoning.tokens()))
             row(pair(labels.cacheRead, tokens.cacheRead.tokens()))
             row(pair(labels.cacheWrite, tokens.cacheWrite.tokens()))
-        }))
+        })
     }
 
     fun context(data: ContextUsage) {
