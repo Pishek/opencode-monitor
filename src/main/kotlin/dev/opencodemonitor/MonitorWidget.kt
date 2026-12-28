@@ -14,7 +14,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -63,10 +65,14 @@ private fun searchPaths(): List<Path> {
 private class MonitorWidget(private val project: Project, private val scope: CoroutineScope) : CustomStatusBarWidget {
     private val button = MonitorButton { togglePopup() }
     private val airChat = AirChat(project)
+    private val cli by lazy {
+        OpenCodeCli(Path.of(requireNotNull(project.basePath)).normalize(), searchPaths(), Commands())
+    }
     private var snapshot: Snapshot = Snapshot.Loading
     private var popup: JBPopup? = null
     private var panel: MonitorPanel? = null
     private var polling: Job? = null
+    private var usageJob: Job? = null
     private val animation = Timer(100) {
         if (button.isShowing && button.working) button.repaint()
         panel?.repaint()
@@ -76,9 +82,8 @@ private class MonitorWidget(private val project: Project, private val scope: Cor
     override fun getComponent() = button
 
     override fun install(statusBar: StatusBar) {
-        val directory = project.basePath ?: return
+        if (project.basePath == null) return
         polling = scope.launch(Dispatchers.IO) {
-            val cli = OpenCodeCli(Path.of(directory).normalize(), searchPaths(), Commands())
             while (isActive) {
                 val next = try {
                     if (!TrustedProjects.isProjectTrusted(project)) throw MonitorFailure(Problem.UNTRUSTED)
@@ -108,7 +113,7 @@ private class MonitorWidget(private val project: Project, private val scope: Cor
                 }
                 // Optional lookups only use the time left before the next status poll.
                 coroutineScope {
-                    val lookup = launch { updateWorktrees(cli, next) }
+                    val lookup = launch { updateWorktrees(next) }
                     delay(interval)
                     lookup.cancel()
                 }
@@ -116,7 +121,7 @@ private class MonitorWidget(private val project: Project, private val scope: Cor
         }
     }
 
-    private suspend fun updateWorktrees(cli: OpenCodeCli, next: Snapshot) {
+    private suspend fun updateWorktrees(next: Snapshot) {
         if (next !is Snapshot.Ready) return
         val updated = runInterruptible { cli.withToolWorktrees(next.activity) }
         if (updated == next.activity) return
@@ -142,9 +147,42 @@ private class MonitorWidget(private val project: Project, private val scope: Cor
         }
     }
 
+    private fun openUsage(session: Session) {
+        val content = panel ?: return
+        val view = UsagePanel(session.title, back = {
+            usageJob?.cancel()
+            content.showUsage(null)
+        }, refresh = { loadUsage(session.id, it) })
+        content.showUsage(view)
+        loadUsage(session.id, view)
+    }
+
+    private fun loadUsage(id: String, view: UsagePanel) {
+        usageJob?.cancel()
+        view.loading()
+        usageJob = scope.launch(Dispatchers.EDT) {
+            launch { query({ cli.contextUsage(id) }, view::context, view::contextError) }
+            launch { query({ cli.sessionTokens(id) }, view::session, view::sessionError) }
+        }
+    }
+
+    private suspend fun <T> query(request: () -> T, show: (T) -> Unit, error: (Problem) -> Unit) {
+        val result = try {
+            runInterruptible(Dispatchers.IO) {
+                if (!TrustedProjects.isProjectTrusted(project)) throw MonitorFailure(Problem.UNTRUSTED)
+                request()
+            }
+        } catch (failure: MonitorFailure) {
+            currentCoroutineContext().ensureActive()
+            error(failure.problem)
+            return
+        }
+        show(result)
+    }
+
     private fun togglePopup() {
         popup?.let { it.cancel(); return }
-        val content = MonitorPanel(project.name, ::openChat) { resizePopup() }
+        val content = MonitorPanel(project.name, ::openChat, ::openUsage) { resizePopup() }
         content.render(snapshot, chatIds = availableChats())
         val window = JBPopupFactory.getInstance().createComponentPopupBuilder(content, content)
             .setProject(project)
@@ -153,6 +191,8 @@ private class MonitorWidget(private val project: Project, private val scope: Cor
             .setCancelKeyEnabled(true)
             .createPopup()
         window.setFinalRunnable {
+            usageJob?.cancel()
+            usageJob = null
             popup = null
             panel = null
             button.open = false
@@ -174,6 +214,7 @@ private class MonitorWidget(private val project: Project, private val scope: Cor
 
     override fun dispose() {
         polling?.cancel()
+        usageJob?.cancel()
         animation.stop()
         popup?.cancel()
     }

@@ -25,7 +25,7 @@ internal enum class Symbol(val tint: Color) {
     WAITING(JBColor(0x7948BF, 0xC5A3FF)),
     DONE(JBColor(0x157C4E, 0x73D5A1)),
     FAILED(JBColor(0xC3333A, 0xFF8388)),
-    STOPPED(muted), DOWN(muted), UP(muted), RIGHT(muted), OPEN_CHAT(muted),
+    STOPPED(muted), DOWN(muted), UP(muted), RIGHT(muted), OPEN_CHAT(muted), USAGE(muted), BACK(muted), REFRESH(muted),
     BRANCH(muted), WORKTREE(muted), FOLDER(muted), LOGO(foreground);
 
     fun icon(size: Int = 16, color: Color = tint): Icon = object : Icon {
@@ -70,6 +70,22 @@ internal enum class Symbol(val tint: Color) {
                 g.draw(Line2D.Double(8.0, 10.8, 8.0, 11.0))
             }
             STOPPED -> g.fillRoundRect(4, 4, 8, 8, 2, 2)
+            USAGE -> {
+                g.drawLine(2, 14, 14, 14)
+                g.drawLine(4, 11, 4, 8)
+                g.drawLine(8, 11, 8, 3)
+                g.drawLine(12, 11, 12, 6)
+            }
+            BACK -> {
+                g.drawLine(2, 8, 14, 8)
+                g.drawLine(2, 8, 7, 3)
+                g.drawLine(2, 8, 7, 13)
+            }
+            REFRESH -> {
+                g.drawArc(2, 2, 12, 12, 45, 275)
+                g.drawLine(13, 1, 13, 5)
+                g.drawLine(9, 5, 13, 5)
+            }
             OPEN_CHAT -> {
                 g.drawLine(4, 12, 12, 4)
                 g.drawLine(5, 4, 12, 4)

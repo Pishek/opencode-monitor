@@ -28,10 +28,10 @@ private val labels = Labels()
 
 private val Task.canExpand: Boolean get() = !active || children.isNotEmpty()
 
-private fun padding(top: Int, left: Int, bottom: Int, right: Int) =
+internal fun padding(top: Int, left: Int, bottom: Int, right: Int) =
     BorderFactory.createEmptyBorder(px(top), px(left), px(bottom), px(right))
 
-private fun label(value: String = "", symbol: Symbol? = null, color: Color = foreground) = JLabel().apply {
+internal fun label(value: String = "", symbol: Symbol? = null, color: Color = foreground) = JLabel().apply {
     // Session titles are user-controlled. A Swing HTML label could fetch external images.
     putClientProperty("html.disable", true)
     text = value.replace('\n', ' ').replace('\r', ' ')
@@ -141,32 +141,32 @@ internal class MonitorButton(onClick: () -> Unit) : FlatButton() {
     }
 }
 
-internal class ChatButton(title: String, onClick: () -> Unit) : FlatButton() {
+internal class SessionAction(val symbol: Symbol, tooltip: String, title: String, onClick: () -> Unit) : FlatButton() {
     var rowHovered = false
-    private val normalArrow = Symbol.OPEN_CHAT.icon()
-    private val highlightedArrow = Symbol.OPEN_CHAT.icon(color = chatArrowHover)
+    private val normal = symbol.icon()
+    private val highlighted = symbol.icon(color = chatArrowHover)
 
     init {
         preferredSize = Dimension(px(22), px(16))
-        toolTipText = labels.openChat
-        getAccessibleContext().accessibleName = "${labels.openChat}: $title"
+        toolTipText = tooltip
+        getAccessibleContext().accessibleName = "$tooltip: $title"
         addActionListener { onClick() }
     }
 
     override fun paintComponent(g: Graphics) {
-        val arrow = when {
+        val image = when {
             model.isRollover || hasFocus() -> {
                 paintHover(g, chatHover)
-                highlightedArrow
+                highlighted
             }
-            rowHovered -> normalArrow
+            rowHovered -> normal
             else -> return
         }
-        arrow.paintIcon(this, g, (width - arrow.iconWidth) / 2, (height - arrow.iconHeight) / 2)
+        image.paintIcon(this, g, (width - image.iconWidth) / 2, (height - image.iconHeight) / 2)
     }
 }
 
-private class Rows : JPanel(), Scrollable {
+internal class Rows : JPanel(), Scrollable {
     init {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
     }
@@ -181,8 +181,11 @@ private class Rows : JPanel(), Scrollable {
 internal class MonitorPanel(
     projectName: String,
     private val openChat: (String) -> Unit,
+    private val openUsage: (Session) -> Unit,
     private val resize: () -> Unit,
 ) : JPanel(BorderLayout()) {
+    private val header = JPanel(BorderLayout(px(12), 0))
+    private var usage: UsagePanel? = null
     private val rows = Rows()
     private val scroll = JScrollPane(rows).apply {
         border = null
@@ -197,7 +200,7 @@ internal class MonitorPanel(
 
     init {
         isFocusable = true
-        val header = JPanel(BorderLayout(px(12), 0)).apply {
+        header.apply {
             border = padding(13, 16, 13, 16)
             val name = label("OpenCode", Symbol.LOGO)
             name.font = name.font.deriveFont(Font.BOLD, name.font.size2D + 2f)
@@ -208,9 +211,24 @@ internal class MonitorPanel(
         add(scroll, BorderLayout.CENTER)
     }
 
-    override fun getPreferredSize(): Dimension = Dimension(
+    fun showUsage(view: UsagePanel?) {
+        usage = view
+        removeAll()
+        if (view == null) {
+            add(header, BorderLayout.NORTH)
+            add(scroll, BorderLayout.CENTER)
+        } else {
+            add(view, BorderLayout.CENTER)
+        }
+        revalidate()
+        repaint()
+        resize()
+        (view ?: this).requestFocusInWindow()
+    }
+
+    override fun getPreferredSize(): Dimension = usage?.preferredSize ?: Dimension(
         px(440),
-        getComponent(0).preferredSize.height + minOf(rows.preferredSize.height, px(400)),
+        header.preferredSize.height + minOf(rows.preferredSize.height, px(400)),
     )
 
     fun render(snapshot: Snapshot, revealId: String? = null, chatIds: Set<String> = this.chatIds) {
@@ -251,7 +269,7 @@ internal class MonitorPanel(
         }
         rows.revalidate()
         rows.repaint()
-        resize()
+        if (usage == null) resize()
         SwingUtilities.invokeLater {
             scroll.verticalScrollBar.value = position
             reveal?.let { (first, last) ->
@@ -295,24 +313,32 @@ internal class MonitorPanel(
 
     private fun JComponent.sessionTitle(task: Task, title: JLabel, highlight: (Boolean) -> Unit): JComponent {
         val id = task.session.id
-        val chat = if (id in chatIds) ChatButton(title.text) { openChat(id) } else null
+        val actions = buildList {
+            add(SessionAction(Symbol.USAGE, labels.usage, title.text) { openUsage(task.session) })
+            if (id in chatIds) add(SessionAction(Symbol.OPEN_CHAT, labels.openChat, title.text) { openChat(id) })
+        }
         val listener = object : MouseAdapter() {
             override fun mouseEntered(e: MouseEvent) = update(true)
             override fun mouseExited(e: MouseEvent) = update(false)
 
             private fun update(hovered: Boolean) {
                 highlight(hovered)
-                chat?.rowHovered = hovered
+                actions.forEach { it.rowHovered = hovered }
                 repaint()
             }
         }
         addMouseListener(listener)
-        if (chat == null) return title
-        chat.addMouseListener(listener)
         return JPanel(BorderLayout(px(4), 0)).apply {
             isOpaque = false
             add(title)
-            add(chat, BorderLayout.EAST)
+            add(JPanel().apply {
+                isOpaque = false
+                layout = BoxLayout(this, BoxLayout.X_AXIS)
+                actions.forEach {
+                    it.addMouseListener(listener)
+                    add(it)
+                }
+            }, BorderLayout.EAST)
         }
     }
 

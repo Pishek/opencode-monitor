@@ -56,7 +56,7 @@ internal data class ProjectScope(
 }
 
 internal fun JsonObject.text(name: String) = get(name)?.jsonPrimitive?.contentOrNull
-private fun JsonObject.required(name: String) = requireNotNull(text(name)?.takeIf { it.isNotBlank() })
+internal fun JsonObject.required(name: String) = requireNotNull(text(name)?.takeIf { it.isNotBlank() })
 
 internal inline fun <T> decode(parse: () -> T): T = try {
     parse()
@@ -158,12 +158,23 @@ internal class OpenCodeCli(
         return tracker.track(page.activity(worktrees), git)
     }
 
-    fun withToolWorktrees(activity: Activity): Activity {
-        return tracker.refresh(activity) { session ->
-            val cli = executable("opencode", paths) ?: throw MonitorFailure(Problem.NO_CLI)
-            val id = URLEncoder.encode(session.id, Charsets.UTF_8)
-            commands.run(cli, "api", "get", "/api/session/$id/message?type=assistant&order=desc&limit=5")
-        }
+    fun withToolWorktrees(activity: Activity): Activity = tracker.refresh(activity) { session ->
+        val id = URLEncoder.encode(session.id, Charsets.UTF_8)
+        get("/api/session/$id/message?type=assistant&order=desc&limit=5")
+    }
+
+    fun sessionTokens(id: String): SessionTokens =
+        parseSessionTokens(get("/api/session/${URLEncoder.encode(id, Charsets.UTF_8)}"), id)
+
+    fun contextUsage(id: String): ContextUsage {
+        val encoded = URLEncoder.encode(id, Charsets.UTF_8)
+        val path = "/api/experimental/session/$encoded/context/usage?topItems=50&includeText=true"
+        return parseContextUsage(get(path), id)
+    }
+
+    private fun get(path: String): String {
+        val cli = executable("opencode", paths) ?: throw MonitorFailure(Problem.NO_CLI)
+        return commands.run(cli, "api", "get", path)
     }
 
     private fun worktrees(): List<Worktree> {

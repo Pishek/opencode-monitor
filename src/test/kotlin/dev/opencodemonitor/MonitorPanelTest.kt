@@ -10,7 +10,9 @@ import java.nio.file.Path
 import java.time.LocalDate
 import java.time.ZoneId
 import javax.swing.JLabel
+import javax.swing.JList
 import javax.swing.JScrollPane
+import javax.swing.JTabbedPane
 import javax.swing.SwingUtilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -21,10 +23,15 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class MonitorPanelTest {
-    private fun testPanel() = MonitorPanel("project", { error("Unexpected chat request: $it") }) {}
+    private fun testPanel() = MonitorPanel("project", { error("Unexpected chat: $it") }, { error("Unexpected usage") }) {}
 
     private fun Component.descendants(): List<Component> =
         if (this is Container) listOf(this) + components.flatMap { it.descendants() } else listOf(this)
+
+    private fun Component.actions(symbol: Symbol) =
+        descendants().filterIsInstance<SessionAction>().filter { it.symbol == symbol }
+
+    private fun MonitorPanel.sessionRows() = descendants().filterIsInstance<FlatButton>().filterNot { it is SessionAction }
 
     private fun MonitorPanel.layoutRows() {
         size = preferredSize
@@ -45,6 +52,111 @@ class MonitorPanelTest {
     private fun Component.mouse(event: Int) = dispatchEvent(MouseEvent(this, event, 0, 0, 1, 1, 0, false))
 
     @Test
+    fun `usage actions work for collapsed history and children without an Air chat`() {
+        SwingUtilities.invokeAndWait {
+            val root = Session("main", null, "Duplicate", "build", Path.of("/app"), 1, 3, State.IDLE)
+            val child = root.copy(id = "agent", parentId = root.id)
+            val snapshot = Snapshot.Ready(SessionPage(listOf(root, child), false).activity(emptyList()))
+            val clicked = mutableListOf<String>()
+            val panel = MonitorPanel("project", { error("Unexpected chat") }, { clicked.add(it.id) }) {}
+            panel.render(snapshot, chatIds = setOf(root.id))
+            panel.layoutRows()
+            val usage = panel.actions(Symbol.USAGE).single()
+            val chat = panel.actions(Symbol.OPEN_CHAT).single()
+            assertTrue(usage.x + usage.width <= chat.x)
+            assertFalse(usage.rowHovered)
+            panel.sessionRows().single().mouse(MouseEvent.MOUSE_ENTERED)
+            assertTrue(usage.rowHovered)
+            assertTrue(chat.rowHovered)
+            assertTrue(clicked.isEmpty())
+            usage.doClick(0)
+            assertEquals(1, panel.actions(Symbol.USAGE).size)
+            panel.sessionRows().single().doClick(0)
+            panel.actions(Symbol.USAGE).last().doClick(0)
+            assertEquals(listOf("main", "agent"), clicked)
+            assertEquals(1, panel.actions(Symbol.OPEN_CHAT).size)
+            assertEquals(2, panel.actions(Symbol.USAGE).size)
+        }
+    }
+
+    @Test
+    fun `usage survives polling expands details and returns to the same tree`() {
+        SwingUtilities.invokeAndWait {
+            val root = Session("main", null, "<html>Title", "build", Path.of("/app"), 1, null, State.WORKING)
+            val child = root.copy(id = "child", parentId = root.id)
+            val snapshot = Snapshot.Ready(SessionPage(listOf(root, child), false).activity(emptyList()))
+            val panel = testPanel()
+            panel.render(snapshot)
+            val labels = Labels()
+            var refreshed = false
+            val usage = UsagePanel(root.title, { panel.showUsage(null) }, { refreshed = true })
+            panel.showUsage(usage)
+            usage.loading()
+            panel.render(snapshot, chatIds = setOf(child.id))
+            val tabs = panel.descendants().filterIsInstance<JTabbedPane>().single()
+            assertEquals(listOf(labels.contextTab, labels.sessionTab, labels.historyTab), (0..2).map(tabs::getTitleAt))
+            val steps = listOf(UsageStep(80, 80, "first"), UsageStep(63, -17, "second"))
+            val skills = UsageBucket("skills", 50, listOf(UsageItem("skill-guidance", 31), UsageItem("<html>skill", 19)), 3)
+            val data = ContextUsage(63, 100, 85, 1, 50, listOf(skills), steps)
+            usage.context(data)
+            usage.session(SessionTokens(123, 32, 24, 321, 0))
+            panel.layoutRows()
+            fun texts() = panel.descendants().filterIsInstance<JLabel>()
+            fun button(name: String) = panel.descendants().filterIsInstance<FlatButton>().single {
+                it.accessibleContext.accessibleName.startsWith(name)
+            }
+            assertTrue(texts().any { "63 / 100" in it.text })
+            assertTrue(texts().none { it.text == labels.catalog })
+            val category = button("Skills")
+            category.doClick(0)
+            panel.layoutRows()
+            assertTrue(texts().single { it.text == labels.catalog }.height > 0)
+            assertTrue(texts().any { it.text == labels.omitted(3) })
+            assertNull(texts().single { it.text == "<html>skill" }.getClientProperty("html"))
+            assertNull(texts().single { it.text == root.title }.getClientProperty("html"))
+            usage.context(data)
+            assertTrue(texts().any { it.text == labels.catalog })
+            button("Skills").doClick(0)
+            tabs.selectedIndex = 2
+            panel.layoutRows()
+            val list = panel.descendants().filterIsInstance<JList<*>>().single()
+            assertEquals(steps.last(), list.model.getElementAt(1))
+            assertTrue(list.width > 0)
+            assertTrue(list.fixedCellHeight >= list.getFontMetrics(list.font).height + px(8))
+            val graph = panel.descendants().filterIsInstance<HistoryGraph>().single()
+            graph.mouse(MouseEvent.MOUSE_PRESSED)
+            assertEquals(0, list.selectedIndex)
+            assertTrue(texts().any { it.text == "#1 · 80" })
+            list.selectedIndex = 1
+            assertTrue(texts().any { it.text == "#2 · 63" })
+            panel.paintedImage()
+            button(labels.refresh).doClick(0)
+            assertTrue(refreshed)
+            usage.contextError(Problem.TIMEOUT)
+            assertEquals(2, texts().count { it.text == labels.problem(Problem.TIMEOUT) })
+            tabs.selectedIndex = 1
+            assertTrue(texts().any { it.text == "321" })
+            button(labels.back).doClick(0)
+            assertEquals(2, panel.actions(Symbol.USAGE).size)
+            assertEquals(1, panel.actions(Symbol.OPEN_CHAT).size)
+        }
+    }
+
+    @Test
+    fun `missing model limit and empty history do not invent a percentage`() {
+        SwingUtilities.invokeAndWait {
+            val usage = UsagePanel("Empty", {}, {})
+            usage.sessionError(Problem.INVALID_RESPONSE)
+            usage.context(ContextUsage(0, 0, null, 0, 0, emptyList(), emptyList()))
+            val texts = usage.descendants().filterIsInstance<JLabel>().map { it.text }
+            assertTrue("0 / —" in texts)
+            assertTrue(Labels().noSteps in texts)
+            assertTrue(Labels().problem(Problem.INVALID_RESPONSE) in texts)
+            assertFalse(texts.any { "%" in it })
+        }
+    }
+
+    @Test
     fun `chat buttons follow exact IDs and do not toggle the session`() {
         SwingUtilities.invokeAndWait {
             val root = Session("main", null, "Same title", "build", Path.of("/app"), 1000, 9000, State.IDLE)
@@ -52,9 +164,9 @@ class MonitorPanelTest {
             val other = child.copy(id = "unavailable")
             val snapshot = Snapshot.Ready(SessionPage(listOf(root, child, other), false).activity(emptyList()))
             val opened = mutableListOf<String>()
-            val panel = MonitorPanel("project", { opened.add(it) }) {}
-            fun buttons() = panel.descendants().filterIsInstance<ChatButton>()
-            fun toggle() = panel.descendants().filterIsInstance<FlatButton>().single { it !is ChatButton }
+            val panel = MonitorPanel("project", { opened.add(it) }, { error("Unexpected usage") }) {}
+            fun buttons() = panel.actions(Symbol.OPEN_CHAT)
+            fun toggle() = panel.sessionRows().single()
             panel.render(snapshot)
             assertTrue(buttons().isEmpty())
             panel.render(snapshot, chatIds = setOf(root.id, child.id))
@@ -81,8 +193,8 @@ class MonitorPanelTest {
             val panel = testPanel()
             panel.render(Snapshot.Ready(SessionPage(listOf(root), false).activity(emptyList())), chatIds = setOf(root.id))
             panel.layoutRows()
-            val row = panel.descendants().filterIsInstance<FlatButton>().single { it !is ChatButton }
-            val button = row.descendants().filterIsInstance<ChatButton>().single()
+            val row = panel.sessionRows().single()
+            val button = row.actions(Symbol.OPEN_CHAT).single()
             val title = row.descendants().filterIsInstance<JLabel>().single { it.text == root.title }
             val original = title.bounds
             fun painted(): Boolean {
@@ -108,7 +220,7 @@ class MonitorPanelTest {
             val panel = testPanel()
             val snapshot = Snapshot.Ready(SessionPage(listOf(root, child), false).activity(emptyList()))
             panel.render(snapshot, chatIds = setOf(root.id, child.id))
-            panel.descendants().filterIsInstance<FlatButton>().single { it !is ChatButton }.doClick(0)
+            panel.sessionRows().single().doClick(0)
             panel.layoutRows()
             val rows = panel.descendants().filterIsInstance<JScrollPane>().single().viewport.view as Container
             fun Component.highlighted(): Boolean {
@@ -116,7 +228,7 @@ class MonitorPanelTest {
                 return listOf(px(5), width - px(5)).all { image.getRGB(it, height / 2) == hover.rgb }
             }
             for (row in rows.components.takeLast(2)) {
-                val chat = row.descendants().filterIsInstance<ChatButton>().single()
+                val chat = row.actions(Symbol.OPEN_CHAT).single()
                 val edge = SwingUtilities.convertPoint(chat, px(3), chat.height / 2, row)
                 fun chatBackground() = row.paintedImage().getRGB(edge.x, edge.y)
                 assertFalse(row.highlighted())
@@ -173,7 +285,7 @@ class MonitorPanelTest {
             val anchor = Point(-360, 970)
             val width = px(120)
             fun bounds() = popupBounds(anchor, width, panel.preferredSize)
-            fun toggle() = panel.descendants().filterIsInstance<FlatButton>().single().doClick(0)
+            fun toggle() = panel.sessionRows().single().doClick(0)
             val compact = bounds()
             repeat(3) {
                 toggle()
@@ -206,7 +318,7 @@ class MonitorPanelTest {
         }
         SwingUtilities.invokeAndWait {
             scroll.verticalScrollBar.value = scroll.verticalScrollBar.maximum
-            panel.descendants().filterIsInstance<FlatButton>().last().doClick(0)
+            panel.sessionRows().last().doClick(0)
             panel.layoutRows()
         }
         SwingUtilities.invokeAndWait {
@@ -258,7 +370,7 @@ class MonitorPanelTest {
                 panel.render(Snapshot.Ready(SessionPage(listOf(task, child), false).activity(emptyList())))
             }
             fun texts() = panel.descendants().filterIsInstance<JLabel>().map { it.text }
-            fun toggle() = panel.descendants().filterIsInstance<FlatButton>().single().doClick(0)
+            fun toggle() = panel.sessionRows().single().doClick(0)
             val live = root.copy(started = noon + 1)
             render(live)
             assertTrue(child.title in texts())
@@ -293,7 +405,7 @@ class MonitorPanelTest {
             val data = SessionPage(listOf(root), false).activity(listOf(Worktree(root.directory, "main")))
             val panel = testPanel()
             panel.render(Snapshot.Ready(data))
-            fun row() = panel.descendants().filterIsInstance<FlatButton>().single()
+            fun row() = panel.sessionRows().single()
             fun texts() = row().descendants().filterIsInstance<JLabel>().map { it.text }
             assertTrue(row().accessibleContext.accessibleName.contains(Labels().status(data.roots.single())))
             assertTrue("main" in texts())
@@ -322,7 +434,7 @@ class MonitorPanelTest {
             }
             val branch = "feature/" + "search-".repeat(12)
             render(branch)
-            val chat = panel.descendants().filterIsInstance<ChatButton>().single()
+            val chat = panel.actions(Symbol.OPEN_CHAT).single()
             val labels = panel.descendants().filterIsInstance<JLabel>()
             val name = labels.single { it.text == branch }
             val elapsed = labels.single { it.text == Labels().finishedAgo(now - 1_320_000, now) }
@@ -331,7 +443,7 @@ class MonitorPanelTest {
             assertTrue(left(chat) + chat.width <= left(name))
             assertTrue(left(name) + name.width < left(elapsed))
             assertTrue(left(elapsed) + elapsed.width <= panel.width)
-            val row = panel.descendants().filterIsInstance<FlatButton>().single { it !is ChatButton }
+            val row = panel.sessionRows().single()
             assertTrue(row.toolTipText.contains(branch))
             assertTrue(row.accessibleContext.accessibleName.contains(branch))
             render(null)
@@ -358,13 +470,13 @@ class MonitorPanelTest {
             for (time in listOf(now, now + 60_000, now + 86_400_000)) {
                 panel.updateTimers(time)
                 panel.layoutRows()
-                val rows = panel.descendants().filterIsInstance<FlatButton>().filterNot { it is ChatButton }
+                val rows = panel.sessionRows()
                 val branches = rows.dropLast(1).mapIndexed { index, row ->
                     row.descendants().filterIsInstance<JLabel>().single { it.text == worktrees[index].branch }
                 }
                 assertEquals(1, branches.map(::left).distinct().size)
                 assertEquals(branches[0].width, branches[1].width)
-                val chats = rows.map { it.descendants().filterIsInstance<ChatButton>().single() }
+                val chats = rows.map { it.actions(Symbol.OPEN_CHAT).single() }
                 assertEquals(1, chats.dropLast(1).map(::left).distinct().size)
                 assertTrue(left(chats.last()) > left(chats.first()))
                 for ((index, row) in rows.withIndex()) {
@@ -390,7 +502,7 @@ class MonitorPanelTest {
             val button = MonitorButton {}
             val panel = testPanel()
             fun title() = panel.descendants().filterIsInstance<JLabel>().find { it.text == child.title }
-            fun toggle() = panel.descendants().filterIsInstance<FlatButton>().single().doClick(0)
+            fun toggle() = panel.sessionRows().single().doClick(0)
             button.render(snapshot)
             assertTrue(button.accessibleContext.accessibleName.contains("1"))
             assertTrue(button.preferredSize.width > 100)
@@ -402,7 +514,7 @@ class MonitorPanelTest {
             val branchRight = SwingUtilities.convertPoint(branch, branch.width, 0, panel).x
             assertTrue(branch.width > 0)
             assertTrue(branchRight < SwingUtilities.convertPoint(timers.last(), 0, 0, panel).x)
-            assertTrue((title()?.parent as javax.swing.JPanel).toolTipText.contains("/worktrees/auth"))
+            assertTrue((title()?.parent?.parent as javax.swing.JPanel).toolTipText.contains("/worktrees/auth"))
             for (timer in timers) {
                 val right = SwingUtilities.convertPoint(timer, timer.width, 0, panel).x
                 assertTrue(right in panel.width * 3 / 4..panel.width)
@@ -425,7 +537,7 @@ class MonitorPanelTest {
             val other = Worktree(Path.of("/worktrees/other"), null)
             panel.render(Snapshot.Ready(base.copy(subagentWorktrees = mapOf(child.id to listOf(checkout, other)))))
             assertTrue(panel.descendants().filterIsInstance<JLabel>().any { it.text == Labels().worktreeCount(2) })
-            assertTrue((title()?.parent as javax.swing.JPanel).toolTipText.contains("/worktrees/other"))
+            assertTrue((title()?.parent?.parent as javax.swing.JPanel).toolTipText.contains("/worktrees/other"))
         }
     }
 }
