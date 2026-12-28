@@ -39,6 +39,10 @@ class MonitorPanelTest {
         return label.parent.components.filterIsInstance<JLabel>().single { it !== label }.text
     }
 
+    private fun UsagePanel.button(name: String) = descendants().filterIsInstance<FlatButton>().single {
+        it.accessibleContext.accessibleName.startsWith(name)
+    }
+
     private fun MonitorPanel.layoutRows() {
         size = preferredSize
         descendants().filterIsInstance<Container>().forEach { it.doLayout() }
@@ -122,7 +126,7 @@ class MonitorPanelTest {
             panel.render(snapshot)
             val labels = Labels()
             var refreshed = false
-            val usage = UsagePanel(root.title, { panel.showUsage(null) }, { refreshed = true })
+            val usage = UsagePanel(root.title, { panel.showUsage(null) }, { refreshed = true }, UsageNavigation(root.id))
             panel.showUsage(usage)
             usage.loading { error("Tool timings are collapsed") }
             panel.render(snapshot, chatIds = setOf(child.id))
@@ -181,7 +185,7 @@ class MonitorPanelTest {
     @Test
     fun `missing model limit and empty history do not invent a percentage`() {
         SwingUtilities.invokeAndWait {
-            val usage = UsagePanel("Empty", {}, {})
+            val usage = UsagePanel("Empty", {}, {}, UsageNavigation("empty"))
             usage.sessionError(Problem.INVALID_RESPONSE)
             usage.context(ContextUsage(0, 0, null, 0, 0, emptyList(), emptyList()))
             val texts = usage.descendants().filterIsInstance<JLabel>().map { it.text }
@@ -199,23 +203,24 @@ class MonitorPanelTest {
         SwingUtilities.invokeAndWait {
             val labels = Labels()
             val panel = testPanel()
-            val usage = UsagePanel("Coordinator", {}, {})
+            val usage = UsagePanel("Coordinator", {}, {}, UsageNavigation("session"))
             panel.showUsage(usage)
             var requests = 0
             usage.loading { requests++ }
             usage.session(SessionTokens(500, 300, 100, 0, 0))
             val tabs = usage.descendants().filterIsInstance<JTabbedPane>().single()
             tabs.selectedIndex = 1
-            fun button(name: String) = usage.descendants().filterIsInstance<FlatButton>().single {
-                it.accessibleContext.accessibleName.startsWith(name)
-            }
+            fun button(name: String) = usage.button(name)
             fun texts() = usage.descendants().filterIsInstance<JLabel>().map { it.text }
             assertEquals(0, requests)
             button(labels.toolTimings).doClick(0)
             assertEquals(1, requests)
             assertTrue(labels.loadingTools in texts())
             val command = "<html>go test ./...\n" + "long command ".repeat(50)
-            val calls = listOf(ToolCall("shell", command, 129_000, false), ToolCall("shell", "exit 1", 341, true))
+            val calls = listOf(
+                ToolCall(ToolCallId("msg", "a"), "shell", command, 129_000, false),
+                ToolCall(ToolCallId("msg", "b"), "shell", "exit 1", 341, true),
+            )
             usage.timings(listOf(ToolTiming("shell", calls)))
             panel.layoutRows()
             assertTrue(button("shell").height > 0)
@@ -226,11 +231,14 @@ class MonitorPanelTest {
             val list = usage.descendants().filterIsInstance<JList<*>>().single()
             val detail = usage.descendants().filterIsInstance<JTextArea>().single()
             assertTrue(list.height > 0 && detail.height > 0)
+            assertEquals(callBackground, detail.background)
+            assertEquals(labels.toolDuration(129_000), usage.valueFor(labels.command))
             assertEquals(command, detail.text)
             assertFalse(detail.isEditable)
             panel.paintedImage()
             list.selectedIndex = 1
             assertEquals("exit 1", detail.text)
+            assertEquals(labels.toolDuration(341), usage.valueFor(labels.command))
             button(labels.backToTools).doClick(0)
             assertEquals(1, tabs.selectedIndex)
             assertEquals("500", usage.valueFor(labels.input))
@@ -255,10 +263,96 @@ class MonitorPanelTest {
     }
 
     @Test
+    fun `reopening a popup restores the same child and scrolls to the call after reordering`() {
+        val navigation = PopupNavigation()
+        val root = Session("main", null, "Duplicate", "build", Path.of("/app"), 1, 3, State.IDLE)
+        val child = root.copy(id = "child", parentId = root.id)
+        val snapshot = Snapshot.Ready(SessionPage(listOf(root, child), false).activity(emptyList()))
+        val labels = Labels()
+        val calls = (1..100).map { ToolCall(ToolCallId("msg$it", "a"), "shell", "git status", 200L - it, false) }
+        fun popup() = MonitorPanel("project", {}, {}, navigation) {}.apply { render(snapshot) }
+        lateinit var panel: MonitorPanel
+        lateinit var usage: UsagePanel
+        SwingUtilities.invokeAndWait {
+            val original = popup()
+            original.sessionRows().single().doClick(0)
+            val view = UsagePanel(child.title, {}, {}, UsageNavigation(child.id))
+            original.showUsage(view)
+            view.loading {}
+            view.descendants().filterIsInstance<JTabbedPane>().single().selectedIndex = 1
+            view.button(labels.toolTimings).doClick(0)
+            view.timings(listOf(ToolTiming("shell", calls)))
+            view.button("shell").doClick(0)
+            view.descendants().filterIsInstance<JList<*>>().single().selectedIndex = 78
+            assertEquals(calls[78].id, navigation.usage?.callId)
+        }
+        SwingUtilities.invokeAndWait {
+            panel = popup()
+            val session = requireNotNull(navigation.restore(snapshot))
+            assertEquals(child.id, session.id)
+            usage = UsagePanel(session.title, { panel.showUsage(null) }, {}, requireNotNull(navigation.usage))
+            panel.showUsage(usage)
+            var requests = 0
+            usage.loading { requests++ }
+            assertEquals(1, requests)
+            val newCall = ToolCall(ToolCallId("new", "a"), "shell", "git status", 300, false)
+            usage.timings(listOf(ToolTiming("shell", listOf(newCall) + calls)))
+            panel.layoutRows()
+        }
+        SwingUtilities.invokeAndWait {
+            assertEquals(1, usage.descendants().filterIsInstance<JTabbedPane>().single().selectedIndex)
+            val list = usage.descendants().filterIsInstance<JList<*>>().single()
+            assertEquals(79, list.selectedIndex)
+            assertTrue(list.selectedIndex in list.firstVisibleIndex..list.lastVisibleIndex)
+            assertEquals(labels.toolDuration(calls[78].millis), usage.valueFor(labels.command))
+            usage.loading {}
+            usage.timings(listOf(ToolTiming("shell", calls.take(2))))
+            assertNull(navigation.usage?.callId)
+            assertTrue(usage.descendants().none { it is JTextArea })
+            usage.button(labels.back).doClick(0)
+            assertNull(navigation.restore(snapshot))
+            assertEquals(2, panel.actions(Symbol.USAGE).size)
+            navigation.usage = UsageNavigation("gone")
+            assertNull(navigation.restore(snapshot))
+            assertNull(navigation.usage)
+        }
+    }
+
+    @Test
+    fun `restored history and categories do not fetch timings until the session tab is visible`() {
+        SwingUtilities.invokeAndWait {
+            val navigation = UsageNavigation("id")
+            val data = ContextUsage(100, 200, null, 0, 100,
+                listOf(UsageBucket("skills", 10, listOf(UsageItem("review", 10)), 0)),
+                listOf(UsageStep(50, 50, "read", "a"), UsageStep(100, 50, "read", "b")))
+            val first = UsagePanel("Test", {}, {}, navigation)
+            first.context(data)
+            first.button("Skills").doClick(0)
+            val tabs = first.descendants().filterIsInstance<JTabbedPane>().single()
+            tabs.selectedIndex = 1
+            first.button(Labels().toolTimings).doClick(0)
+            tabs.selectedIndex = 2
+            first.descendants().filterIsInstance<JList<*>>().single().selectedIndex = 1
+
+            val restored = UsagePanel("Test", {}, {}, navigation)
+            var requests = 0
+            restored.loading { requests++ }
+            restored.context(data.copy(steps = data.steps.drop(1)))
+            val reopenedTabs = restored.descendants().filterIsInstance<JTabbedPane>().single()
+            assertEquals(2, reopenedTabs.selectedIndex)
+            assertEquals(data.steps[1], restored.descendants().filterIsInstance<JList<*>>().single().selectedValue)
+            assertTrue(restored.descendants().filterIsInstance<JLabel>().any { it.text == "review" })
+            assertEquals(0, requests)
+            reopenedTabs.selectedIndex = 1
+            assertEquals(1, requests)
+        }
+    }
+
+    @Test
     fun `session with unknown limit still shows measured tokens and all compactions`() {
         SwingUtilities.invokeAndWait {
             val labels = Labels()
-            val usage = UsagePanel("Coordinator", {}, {})
+            val usage = UsagePanel("Coordinator", {}, {}, UsageNavigation("session"))
             val data = ContextUsage(104_664, 0, null, 3, 100_000, emptyList(), listOf(UsageStep(104_664, 10, "read")))
             usage.context(data)
             assertEquals("%,d".format(data.measured), usage.valueFor(labels.occupancy))

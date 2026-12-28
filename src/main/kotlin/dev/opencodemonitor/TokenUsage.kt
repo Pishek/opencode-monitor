@@ -33,7 +33,7 @@ internal data class UsageBucket(
 
 internal data class UsageItem(val label: String, val tokens: Long, val count: Int = 1)
 
-internal data class UsageStep(val prompt: Long, val delta: Long, val label: String)
+internal data class UsageStep(val prompt: Long, val delta: Long, val label: String, val messageId: String? = null)
 
 private fun JsonObject.number(name: String) = required(name).toLong().also { require(it >= 0) }
 private fun JsonObject.obj(name: String) = requireNotNull(get(name)).jsonObject
@@ -77,7 +77,7 @@ internal fun parseContextUsage(json: String, id: String): ContextUsage = decode 
         )
     }
     val steps = data.rows("steps").map {
-        UsageStep(it.number("prompt"), it.required("delta").toLong(), it.text("label").orEmpty())
+        UsageStep(it.number("prompt"), it.required("delta").toLong(), it.text("label").orEmpty(), it.text("messageID"))
     }
     ContextUsage(
         window.number("measured"), window.number("limit"), window.text("compactionTrigger")?.toLong(),

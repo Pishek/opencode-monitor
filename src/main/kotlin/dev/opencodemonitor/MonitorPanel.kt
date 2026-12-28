@@ -179,10 +179,29 @@ internal class Rows : JPanel(), Scrollable {
     override fun getScrollableBlockIncrement(rect: Rectangle, axis: Int, direction: Int) = rect.height
 }
 
+internal class PopupNavigation {
+    val collapsedActive = mutableSetOf<String>()
+    val expandedHistory = mutableSetOf<String>()
+    var sessionListY = 0
+    var usage: UsageNavigation? = null
+
+    fun restore(snapshot: Snapshot): Session? {
+        val id = usage?.sessionId ?: return null
+        if (snapshot !is Snapshot.Ready) return null
+        fun find(task: Task): Session? =
+            if (task.session.id == id) task.session else task.children.firstNotNullOfOrNull(::find)
+
+        val session = snapshot.activity.roots.firstNotNullOfOrNull(::find)
+        if (session == null) usage = null
+        return session
+    }
+}
+
 internal class MonitorPanel(
     projectName: String,
     private val openChat: (String) -> Unit,
     private val openUsage: (Session) -> Unit,
+    private val navigation: PopupNavigation = PopupNavigation(),
     private val resize: () -> Unit,
 ) : JPanel(BorderLayout()) {
     private val header = JPanel(BorderLayout(px(12), 0))
@@ -192,8 +211,8 @@ internal class MonitorPanel(
         border = null
         horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
     }
-    private val collapsedActive = mutableSetOf<String>()
-    private val expandedHistory = mutableSetOf<String>()
+    private val collapsedActive = navigation.collapsedActive
+    private val expandedHistory = navigation.expandedHistory
     private val timers = mutableMapOf<JLabel, (Long) -> String>()
     private val historyDetails = mutableListOf<JPanel>()
     var chatIds: Set<String> = emptySet()
@@ -213,11 +232,14 @@ internal class MonitorPanel(
     }
 
     fun showUsage(view: UsagePanel?) {
+        if (view != null && isShowing) rememberScroll()
+        navigation.usage = view?.navigation
         usage = view
         removeAll()
         if (view == null) {
             add(header, BorderLayout.NORTH)
             add(scroll, BorderLayout.CENTER)
+            SwingUtilities.invokeLater { scroll.verticalScrollBar.value = navigation.sessionListY }
         } else {
             add(view, BorderLayout.CENTER)
         }
@@ -227,6 +249,10 @@ internal class MonitorPanel(
         (view ?: this).requestFocusInWindow()
     }
 
+    fun rememberScroll() {
+        if (usage == null) navigation.sessionListY = scroll.verticalScrollBar.value
+    }
+
     override fun getPreferredSize(): Dimension = usage?.preferredSize ?: Dimension(
         px(440),
         header.preferredSize.height + minOf(rows.preferredSize.height, px(400)),
@@ -234,7 +260,7 @@ internal class MonitorPanel(
 
     fun render(snapshot: Snapshot, revealId: String? = null, chatIds: Set<String> = this.chatIds) {
         this.chatIds = chatIds
-        val position = scroll.verticalScrollBar.value
+        val position = if (rows.componentCount == 0) navigation.sessionListY else scroll.verticalScrollBar.value
         var reveal: Pair<Component, Component>? = null
         rows.removeAll()
         timers.clear()

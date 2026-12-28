@@ -12,7 +12,9 @@ internal data class ToolTiming(val name: String, val calls: List<ToolCall>) {
     val totalMillis = calls.sumOf { it.millis }
 }
 
-internal data class ToolCall(val name: String, val detail: String, val millis: Long, val failed: Boolean)
+internal data class ToolCallId(val messageId: String, val partId: String)
+
+internal data class ToolCall(val id: ToolCallId, val name: String, val detail: String, val millis: Long, val failed: Boolean)
 
 internal data class ToolPage(val calls: List<ToolCall>, val next: String?)
 
@@ -23,12 +25,13 @@ internal fun parseToolPage(json: String): ToolPage = decode {
     val calls = messages.flatMap { message ->
         val assistant = message.jsonObject
         require(assistant.required("type") == "assistant")
-        requireNotNull(assistant["content"]).jsonArray.mapNotNull { parseToolCall(it.jsonObject) }
+        val messageId = assistant.required("id")
+        requireNotNull(assistant["content"]).jsonArray.mapNotNull { parseToolCall(messageId, it.jsonObject) }
     }
     ToolPage(calls, next?.takeIf { messages.isNotEmpty() && it.isNotBlank() })
 }
 
-private fun parseToolCall(part: JsonObject): ToolCall? {
+private fun parseToolCall(messageId: String, part: JsonObject): ToolCall? {
     if (part.text("type") != "tool") return null
     val time = part["time"] as? JsonObject ?: return null
     val start = time["ran"]?.jsonPrimitive?.longOrNull ?: return null
@@ -38,8 +41,9 @@ private fun parseToolCall(part: JsonObject): ToolCall? {
     val status = state.required("status")
     if (status != "completed" && status != "error") return null
     val name = part.required("name")
-    val detail = callDetail(name, state)?.takeIf { it.isNotBlank() } ?: part.required("id")
-    return ToolCall(name, detail, end - start, status == "error")
+    val id = ToolCallId(messageId, part.required("id"))
+    val detail = callDetail(name, state)?.takeIf { it.isNotBlank() } ?: id.partId
+    return ToolCall(id, name, detail, end - start, status == "error")
 }
 
 private fun callDetail(name: String, state: JsonObject): String? {

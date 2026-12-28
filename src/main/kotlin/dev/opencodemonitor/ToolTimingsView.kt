@@ -3,6 +3,7 @@ package dev.opencodemonitor
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.Font
+import javax.swing.BorderFactory
 import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JPanel
@@ -31,7 +32,7 @@ internal fun toolButton(tool: ToolTiming, symbol: Symbol, click: () -> Unit) = F
     addActionListener { click() }
 }
 
-internal fun toolCallsView(tool: ToolTiming, back: () -> Unit): JPanel {
+internal fun toolCallsView(tool: ToolTiming, index: Int, navigation: UsageNavigation, back: () -> Unit): JPanel {
     val list = JList(tool.calls.toTypedArray())
     val preview = label()
     val duration = label()
@@ -51,23 +52,43 @@ internal fun toolCallsView(tool: ToolTiming, back: () -> Unit): JPanel {
         renderer.background = if (selected) hover else list.background
         renderer
     }
-    val detail = JTextArea(4, 1).apply {
+    val title = if (tool.name == "shell") labels.command else labels.callDetails
+    val selectedDuration = label(color = muted)
+    val detail = JTextArea(3, 1).apply {
         isEditable = false
         lineWrap = true
         font = Font(Font.MONOSPACED, Font.PLAIN, list.font.size)
-        border = padding(6, 6, 6, 6)
+        border = null
+        background = callBackground
+        accessibleContext.accessibleName = title
+    }
+    val details = JPanel(BorderLayout(0, px(6))).apply {
+        background = callBackground
+        border = BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(divider, px(1), true),
+            padding(8, 10, 9, 10),
+        )
+        add(JPanel(BorderLayout()).apply {
+            isOpaque = false
+            add(label(title).apply { font = font.deriveFont(Font.BOLD) })
+            add(selectedDuration, BorderLayout.EAST)
+        }, BorderLayout.NORTH)
+        add(scroll(detail).apply { viewport.background = callBackground })
     }
     list.addListSelectionListener {
         if (!it.valueIsAdjusting) {
-            detail.text = list.selectedValue?.detail.orEmpty()
+            val call = list.selectedValue
+            navigation.callId = call?.id
+            selectedDuration.text = call?.let { labels.toolDuration(it.millis) }.orEmpty()
+            detail.text = call?.detail.orEmpty()
             detail.caretPosition = 0
         }
     }
-    list.selectedIndex = 0
-    return JPanel(BorderLayout(0, px(6))).apply {
+    list.restoreSelection(index)
+    return JPanel(BorderLayout(0, px(10))).apply {
         border = padding(6, 12, 12, 12)
         add(toolButton(tool, Symbol.BACK, back), BorderLayout.NORTH)
         add(scroll(list))
-        add(scroll(detail), BorderLayout.SOUTH)
+        add(details, BorderLayout.SOUTH)
     }
 }

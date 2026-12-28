@@ -70,6 +70,7 @@ private class MonitorWidget(private val project: Project, private val scope: Cor
         OpenCodeCli(Path.of(requireNotNull(project.basePath)).normalize(), searchPaths(), Commands())
     }
     private var snapshot: Snapshot = Snapshot.Loading
+    private val navigation = PopupNavigation()
     private var popup: JBPopup? = null
     private var panel: MonitorPanel? = null
     private var polling: Job? = null
@@ -150,10 +151,11 @@ private class MonitorWidget(private val project: Project, private val scope: Cor
 
     private fun openUsage(session: Session) {
         val content = panel ?: return
+        val selection = navigation.usage?.takeIf { it.sessionId == session.id } ?: UsageNavigation(session.id)
         val view = UsagePanel(session.title, back = {
             usageJob?.cancel()
             content.showUsage(null)
-        }, refresh = { loadUsage(session.id, it) })
+        }, refresh = { loadUsage(session.id, it) }, navigation = selection)
         content.showUsage(view)
         loadUsage(session.id, view)
     }
@@ -186,7 +188,7 @@ private class MonitorWidget(private val project: Project, private val scope: Cor
 
     private fun togglePopup() {
         popup?.let { it.cancel(); return }
-        val content = MonitorPanel(project.name, ::openChat, ::openUsage) { resizePopup() }
+        val content = MonitorPanel(project.name, ::openChat, ::openUsage, navigation) { resizePopup() }
         content.render(snapshot, chatIds = availableChats())
         val window = JBPopupFactory.getInstance().createComponentPopupBuilder(content, content)
             .setProject(project)
@@ -195,6 +197,7 @@ private class MonitorWidget(private val project: Project, private val scope: Cor
             .setCancelKeyEnabled(true)
             .createPopup()
         window.setFinalRunnable {
+            content.rememberScroll()
             usageJob?.cancel()
             usageJob = null
             popup = null
@@ -203,6 +206,7 @@ private class MonitorWidget(private val project: Project, private val scope: Cor
         }
         panel = content
         popup = window
+        navigation.restore(snapshot)?.let(::openUsage)
         button.open = true
         val bounds = popupBounds(Point(), button.width, content.preferredSize)
         window.show(RelativePoint(button, bounds.location))

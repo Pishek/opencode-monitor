@@ -44,6 +44,8 @@ internal class Labels(private val russian: Boolean = Locale.getDefault().languag
     val parallelCalls = if (russian) "Время параллельных вызовов суммируется" else "Parallel calls are timed separately and added up"
     val skillLoading = if (russian) "skill · загрузка инструкций" else "skill · loading instructions"
     val backToTools = if (russian) "К списку инструментов" else "Back to tools"
+    val command = if (russian) "Команда" else "Command"
+    val callDetails = if (russian) "Детали вызова" else "Call details"
     val failedCall = if (russian) "Ошибка" else "Failed"
     fun omitted(n: Long) = if (russian) "Ещё $n записей за пределами выборки" else "$n more entries outside the sample"
 

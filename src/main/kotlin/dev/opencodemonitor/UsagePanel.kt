@@ -9,6 +9,8 @@ import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import javax.swing.JComponent
@@ -60,30 +62,45 @@ private class TokenBar(private val value: Long, private val maximum: Long) : JCo
     }
 }
 
-internal class UsagePanel(title: String, back: () -> Unit, refresh: (UsagePanel) -> Unit) : JPanel(BorderLayout()) {
+internal class UsageNavigation(val sessionId: String) {
+    var tab = 0
+    val expanded = mutableSetOf<String>()
+    var timingsExpanded = false
+    var callId: ToolCallId? = null
+    var historyMessageId: String? = null
+}
+
+internal class UsagePanel(
+    title: String,
+    back: () -> Unit,
+    refresh: (UsagePanel) -> Unit,
+    val navigation: UsageNavigation,
+) : JPanel(BorderLayout()) {
     private val context = JPanel(BorderLayout())
     private val session = JPanel(BorderLayout())
     private val history = JPanel(BorderLayout())
-    private val expanded = mutableSetOf<String>()
+    private val tabs = JTabbedPane()
+    private val expanded = navigation.expanded
     private val tokenSummary = JPanel(BorderLayout()).apply { alignmentX = LEFT_ALIGNMENT }
     private val timingDetails = JPanel(BorderLayout()).apply {
         alignmentX = LEFT_ALIGNMENT
-        isVisible = false
+        isVisible = navigation.timingsExpanded
     }
     private var loadTimings: (() -> Unit)? = null
     private val sessionOverview = scroll(Rows().apply {
         border = padding(12, 16, 12, 16)
         row(label(labels.thisSession, color = muted).apply { border = padding(0, 0, 10, 0) })
         add(tokenSummary)
-        val heading = label(labels.toolTimings, Symbol.RIGHT)
+        val heading = label(labels.toolTimings, if (timingDetails.isVisible) Symbol.DOWN else Symbol.RIGHT)
         row(FlatButton().apply {
             border = padding(8, 0, 8, 0)
             accessibleContext.accessibleName = labels.toolTimings
             add(heading)
             addActionListener {
                 timingDetails.isVisible = !timingDetails.isVisible
+                navigation.timingsExpanded = timingDetails.isVisible
                 heading.icon = (if (timingDetails.isVisible) Symbol.DOWN else Symbol.RIGHT).icon()
-                if (timingDetails.isVisible) requestTimings()
+                if (timingDetails.isVisible) requestTimings() else navigation.callId = null
             }
         })
         add(timingDetails)
@@ -103,10 +120,15 @@ internal class UsagePanel(title: String, back: () -> Unit, refresh: (UsagePanel)
         }
         add(header, BorderLayout.NORTH)
         session.add(sessionOverview)
-        add(JTabbedPane().apply {
+        add(tabs.apply {
             addTab(labels.contextTab, context)
             addTab(labels.sessionTab, session)
             addTab(labels.historyTab, history)
+            selectedIndex = navigation.tab
+            addChangeListener {
+                navigation.tab = selectedIndex
+                if (selectedComponent === session && timingDetails.isVisible) requestTimings()
+            }
         })
     }
 
@@ -132,7 +154,7 @@ internal class UsagePanel(title: String, back: () -> Unit, refresh: (UsagePanel)
         session.display(sessionOverview)
         this.loadTimings = loadTimings
         timingDetails.removeAll()
-        if (timingDetails.isVisible) requestTimings()
+        if (tabs.selectedComponent === session && timingDetails.isVisible) requestTimings()
     }
 
     private fun requestTimings() {
@@ -145,14 +167,28 @@ internal class UsagePanel(title: String, back: () -> Unit, refresh: (UsagePanel)
     fun timingsError(problem: Problem) = timingDetails.display(message(labels.problem(problem)))
 
     fun timings(tools: List<ToolTiming>) {
-        if (tools.isEmpty()) return timingDetails.display(message(labels.noTimings))
+        if (tools.isEmpty()) {
+            navigation.callId = null
+            return timingDetails.display(message(labels.noTimings))
+        }
         timingDetails.display(Rows().apply {
             row(label(labels.parallelCalls, color = muted).apply { border = padding(0, 0, 5, 0) })
             for (tool in tools) {
-                row(toolButton(tool, Symbol.RIGHT) {
-                    session.display(toolCallsView(tool) { session.display(sessionOverview) })
-                })
+                row(toolButton(tool, Symbol.RIGHT) { showCalls(tool, 0) })
             }
+        })
+        val callId = navigation.callId ?: return
+        for (tool in tools) {
+            val index = tool.calls.indexOfFirst { it.id == callId }
+            if (index >= 0) return showCalls(tool, index)
+        }
+        navigation.callId = null
+    }
+
+    private fun showCalls(tool: ToolTiming, index: Int) {
+        session.display(toolCallsView(tool, index, navigation) {
+            navigation.callId = null
+            session.display(sessionOverview)
         })
     }
 
@@ -197,7 +233,7 @@ internal class UsagePanel(title: String, back: () -> Unit, refresh: (UsagePanel)
             add(summary, BorderLayout.NORTH)
             add(scroll(categories))
         })
-        history.display(if (data.steps.isEmpty()) message(labels.noSteps) else historyView(data))
+        history.display(if (data.steps.isEmpty()) message(labels.noSteps) else historyView(data, navigation))
     }
 
     private fun Rows.bucket(bucket: UsageBucket, maximum: Long) {
@@ -264,7 +300,19 @@ internal class UsagePanel(title: String, back: () -> Unit, refresh: (UsagePanel)
     }
 }
 
-private fun historyView(data: ContextUsage): JComponent {
+internal fun JList<*>.restoreSelection(index: Int) {
+    selectedIndex = index
+    // The list is created before its viewport has a size.
+    addComponentListener(object : ComponentAdapter() {
+        override fun componentResized(e: ComponentEvent) {
+            if (visibleRect.isEmpty) return
+            removeComponentListener(this)
+            ensureIndexIsVisible(selectedIndex)
+        }
+    })
+}
+
+private fun historyView(data: ContextUsage, navigation: UsageNavigation): JComponent {
     val steps = data.steps
     val list = object : JList<UsageStep>(steps.toTypedArray()) {
         override fun getToolTipText(event: MouseEvent): String? {
@@ -308,7 +356,14 @@ private fun historyView(data: ContextUsage): JComponent {
         selectedStep.text = "#${index + 1} · ${steps[index].prompt.tokens()}"
         graph.repaint()
     }
-    list.addListSelectionListener { highlight() }
+    list.addListSelectionListener {
+        navigation.historyMessageId = list.selectedValue?.messageId
+        highlight()
+    }
+    navigation.historyMessageId?.let { id ->
+        val index = steps.indexOfFirst { it.messageId == id }
+        if (index >= 0) list.restoreSelection(index) else navigation.historyMessageId = null
+    }
     highlight()
     val heading = JPanel(BorderLayout(0, px(8))).apply {
         val period = if (data.compactions > 0) labels.afterCompaction else labels.allSteps

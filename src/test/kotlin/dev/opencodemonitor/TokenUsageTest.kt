@@ -18,7 +18,7 @@ class TokenUsageTest {
     private val context = """
         {"data":{"sessionID":"a/b","window":{"measured":500,"limit":1000,"compactionTrigger":850},
           "compactionCount":1,"estimatedTotal":495,
-          "steps":[{"prompt":600,"delta":600,"label":"summary"},{"prompt":500,"delta":-100,"label":"read"}],
+          "steps":[{"prompt":600,"delta":600,"label":"summary"},{"prompt":500,"delta":-100,"label":"read","messageID":"m2"}],
           "prompt":{"system":[{"source":"core/mcp-guidance",
             "text":"<server name=\"one\">secret</server>\n<server name=\"two\">longer\nblock</server>"}],
             "tools":[{"label":"read","tokens":12,"text":"secret"},{"label":"shell","tokens":20}]},
@@ -39,7 +39,7 @@ class TokenUsageTest {
         assertEquals(495L, result.estimated)
         assertEquals(850L, result.compactionTrigger)
         assertEquals(1L, result.compactions)
-        assertEquals(UsageStep(500, -100, "read"), result.steps.last())
+        assertEquals(UsageStep(500, -100, "read", "m2"), result.steps.last())
         val files = result.buckets.last()
         assertEquals(listOf(UsageItem("a/file", 180, 2), UsageItem("b/file", 90)), files.items)
         assertEquals(1L, files.omitted)

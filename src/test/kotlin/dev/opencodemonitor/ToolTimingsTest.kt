@@ -14,7 +14,7 @@ import kotlin.test.assertTrue
 
 class ToolTimingsTest {
     private fun page(content: String, next: String = "null") =
-        """{"data":[{"type":"assistant","content":[$content]}],"cursor":{"next":$next}}"""
+        """{"data":[{"id":"msg","type":"assistant","content":[$content]}],"cursor":{"next":$next}}"""
 
     private val shell = """{"type":"tool","id":"a","name":"shell",
         "time":{"created":100,"ran":500,"completed":1700},
@@ -25,9 +25,9 @@ class ToolTimingsTest {
         val result = parseToolPage(page("""
             {"type":"text","text":"private message"},
             $shell,
-            {"type":"tool","name":"skill","time":{"ran":1700000000000,"completed":1700000000007},
+            {"type":"tool","id":"s","name":"skill","time":{"ran":1700000000000,"completed":1700000000007},
              "state":{"status":"completed","input":{"id":"review"}}},
-            {"type":"tool","name":"read","time":{"ran":10,"completed":10},
+            {"type":"tool","id":"r","name":"read","time":{"ran":10,"completed":10},
              "state":{"status":"error","input":{"path":"missing.go"},"error":"private error"}},
             {"type":"tool","name":"custom","id":"c","time":{"ran":10,"completed":14},
              "state":{"status":"completed","input":{"token":"private input"}}},
@@ -38,10 +38,10 @@ class ToolTimingsTest {
         """))
         assertNull(result.next)
         assertEquals(listOf(
-            ToolCall("shell", "go test ./...", 1200, false),
-            ToolCall("skill", "review", 7, false),
-            ToolCall("read", "missing.go", 0, true),
-            ToolCall("custom", "c", 4, false),
+            ToolCall(ToolCallId("msg", "a"), "shell", "go test ./...", 1200, false),
+            ToolCall(ToolCallId("msg", "s"), "skill", "review", 7, false),
+            ToolCall(ToolCallId("msg", "r"), "read", "missing.go", 0, true),
+            ToolCall(ToolCallId("msg", "c"), "custom", "c", 4, false),
         ), result.calls)
         assertFalse("private" in result.toString())
     }
@@ -49,7 +49,7 @@ class ToolTimingsTest {
     @Test
     @DisabledOnOs(OS.WINDOWS)
     fun `paginates a selected session and sorts overlapping calls and tools by duration`(@TempDir dir: Path) {
-        val first = page("""$shell,{"type":"tool","name":"read","time":{"ran":500,"completed":2000},
+        val first = page("""$shell,{"type":"tool","id":"r","name":"read","time":{"ran":500,"completed":2000},
             "state":{"status":"completed","input":{"path":"test.go"}}}""", "\"a+&/=\"")
         val second = page("""{"type":"text","text":"no calls"}""", "\"older\"")
         val last = page(shell.replace("1700", "2900"), "\"empty\"")

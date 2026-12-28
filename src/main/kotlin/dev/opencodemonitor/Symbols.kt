@@ -15,6 +15,7 @@ internal fun px(value: Int): Int = JBUI.scale(value)
 
 internal val muted = JBColor(0x606773, 0xADB3BD)
 internal val divider = JBColor(0xDEDFE3, 0x42454B)
+internal val callBackground = JBColor(0xF3F5F7, 0x24262A)
 internal val hover = JBColor(0xE8EDF4, 0x363E4C)
 internal val chatHover = JBColor(0xC5D8F3, 0x4C6385)
 internal val chatArrowHover = JBColor(0x174A91, 0xF1F6FF)
